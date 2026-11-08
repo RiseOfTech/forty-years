@@ -31,10 +31,13 @@
   }
 
   // ---------- Новая игра ----------
-  function newGame(seed) {
+  const countryOf = (s) => D.COUNTRIES[s.country] || D.COUNTRIES.classic;
+
+  function newGame(seed, opts) {
     if (seed == null) seed = (Math.random() * 2147483647) | 0;
+    const countryId = opts && D.COUNTRIES[opts.country] ? opts.country : 'classic';
     const s = {
-      version: 1, seed, rng: seed,
+      version: 2, seed, rng: seed, country: countryId, regime: null,
       year: 1, age: C.startAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
@@ -45,9 +48,16 @@
       cooldowns: { course: 0, job: 0 }, courseBoost: 0,
       used: [], lastEvent: null, flags: {}, extraIncome: 0,
       pending: [], params: {},
-      stats: { cardYears: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0 },
+      stats: { cardYears: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0,
+        regimeYears: {}, realDeposit: 1, realStock: 1 },
       twin: 0, history: [], log: [], final: null,
     };
+    const K = countryOf(s);
+    // первый режим — только в стране с режимами: в «Обычной» RNG тратится ровно как в v1
+    if (!K.classic) {
+      const id = pickWeighted(s, K.start);
+      s.regime = { id, year: 0, left: regimeDuration(s, K, id) };
+    }
     s.history.push(snapshot(s));
     log(s, 'Тебе 22 года. Первая работа, съёмная квартира и 60 тыс ₽ на счёте. Вперёд!', 'info');
     startYear(s);
@@ -165,9 +175,15 @@
 
   // ---------- Экономика года ----------
   function genMacro(s) {
+    s.prevMacro = s.macro;
+    if (countryOf(s).classic) genMacroClassic(s);
+    else genMacroRegime(s);
+  }
+
+  // Экономика v1 (страна «Обычная»). Порядок вызовов rand/randn не менять: от него зависит регрессия v1.
+  function genMacroClassic(s) {
     const M = C.macro;
-    const prev = s.macro;
-    s.prevMacro = prev;
+    const prev = s.prevMacro;
     const prevInf = prev ? prev.inflation * 100 : M.baseInflation;
     const crisis = s.year >= 3 && s.year - s.lastCrisis >= 5 && rand(s) < M.crisisChance;
     let inf = prevInf * 0.5 + M.baseInflation * 0.5 + randn(s) * 1.8;
@@ -187,23 +203,90 @@
     }
     ret = Math.max(ret, -0.5);
     const houseGrowth = crisis ? -0.05 + randn(s) * 0.03 : inf + M.realHouse + randn(s) * 0.04;
-    s.macro = { inflation: inf, keyRate, depositRate, stockReturn: ret, stockShock: shock, houseGrowth, crisis, stockLoss: 0 };
-    if (crisis) {
-      const loss = round(s.stocks * shock);
-      s.stocks += loss;
-      s.macro.stockLoss = loss;
-      log(s, `Кризис! Акции упали на ${pct(-shock, 0)}.`, 'bad');
+    s.macro = {
+      inflation: inf, keyRate, depositRate, stockReturn: ret, stockShock: shock, houseGrowth, crisis, stockLoss: 0,
+      layoffChance: crisis ? 0.25 : 0.03, wageIndex: 0.9, careerMult: 1, wageShock: crisis ? 0.03 : 0,
+      regime: null, regimeYear: 0, regimeChanged: false,
+    };
+    applyShock(s);
+  }
+
+  function applyShock(s) {
+    const m = s.macro;
+    if (!m.crisis) return;
+    const loss = round(s.stocks * m.stockShock);
+    s.stocks += loss;
+    m.stockLoss = loss;
+    log(s, `Кризис! Акции упали на ${pct(-m.stockShock, 0)}.`, 'bad');
+  }
+
+  // Выбор ключа по весам { id: вероятность }
+  function pickWeighted(s, weights) {
+    const ids = Object.keys(weights);
+    let x = rand(s);
+    for (const id of ids) { x -= weights[id]; if (x < 0) return id; }
+    return ids[ids.length - 1];
+  }
+  function regimeDuration(s, K, id) {
+    const [a, b] = K.duration[id];
+    return a + Math.floor(rand(s) * (b - a + 1));
+  }
+  // Параметры режима с поправками страны
+  function regimeParams(K, id) {
+    return Object.assign({}, D.REGIMES[id], (K.overrides && K.overrides[id]) || {});
+  }
+
+  // Экономика года в стране с режимами (полумарковская цепь)
+  function genMacroRegime(s) {
+    const K = countryOf(s);
+    const reg = s.regime;
+    let entered = reg.year === 0;
+    if (reg.left <= 0) {
+      reg.id = pickWeighted(s, K.matrix[reg.id]);
+      reg.year = 0;
+      reg.left = regimeDuration(s, K, reg.id);
+      entered = true;
     }
+    reg.year++; reg.left--;
+    s.stats.regimeYears[reg.id] = (s.stats.regimeYears[reg.id] || 0) + 1;
+
+    const R = regimeParams(K, reg.id);
+    const prev = s.prevMacro;
+    const prevInf = prev ? prev.inflation : R.infMean;
+    const inf = clamp(0.5 * prevInf + 0.5 * R.infMean + randn(s) * R.infSd, R.infMin, R.infMax);
+    const keyRate = clamp(R.keyMult * inf + R.keyPremium + (K.ratePremium || 0) + randn(s) * 0.01, R.keyMin, R.keyMax);
+    const depositRate = Math.max(0.001, keyRate - 0.015);
+
+    const crisis = entered && R.shockMax > 0;
+    let shock = 0, bonus = 0;
+    if (crisis) {
+      shock = -(R.shockMin + rand(s) * (R.shockMax - R.shockMin));
+      s.rebound = 2;
+      s.reboundBonus = R.rebound;
+      s.lastCrisis = s.year;
+    } else if (s.rebound > 0) {
+      bonus = s.reboundBonus || 0;
+      s.rebound--;
+    }
+    const ret = Math.max(-0.6, (1 + inf) * (1 + R.stockReal + randn(s) * R.stockVol + bonus) - 1);
+    const houseGrowth = (1 + inf) * (1 + R.houseReal + randn(s) * R.houseVol) - 1;
+
+    s.macro = {
+      inflation: inf, keyRate, depositRate, stockReturn: ret, stockShock: shock, houseGrowth, crisis, stockLoss: 0,
+      layoffChance: R.layoff, wageIndex: R.wageIndex, careerMult: R.careerMult, wageShock: R.wageShock,
+      regime: reg.id, regimeYear: reg.year, regimeChanged: entered,
+    };
+    applyShock(s);
   }
 
   function rollEvents(s) {
     s.pending = [];
     s.params = {};
     if (s.year === 1) return;
+    if (s.macro.regimeChanged) s.pending.push('regimeChange');
     if (s.card > Math.max(budget(s).income, C.startSalary * s.priceIndex)) s.pending.push('debtCrisis');
     if (s.macro.crisis) s.pending.push('crisis');
-    const layoffChance = s.macro.crisis ? 0.25 : 0.03;
-    if (s.employed >= 1 && rand(s) < layoffChance) s.pending.push('layoff');
+    if (s.employed >= 1 && rand(s) < s.macro.layoffChance) s.pending.push('layoff');
     if (rand(s) < C.eventChance) {
       const g = api(s);
       const pool = D.EVENTS.filter((e) => !e.forced && e.id !== s.lastEvent &&
@@ -258,7 +341,8 @@
     if (!s.used.includes(e.id)) s.used.push(e.id);
     s.pending.shift();
     log(s, `${e.title}: ${c.label.replace(/\s*\(.*\)$/, '')}.`, 'event');
-    return { title: e.title, icon: e.icon, result, lesson: e.lesson };
+    const lesson = typeof e.lesson === 'function' ? e.lesson(s, g, p) : e.lesson;
+    return { title: e.title, icon: e.icon, result, lesson };
   }
 
   // ---------- Действия игрока ----------
@@ -452,6 +536,8 @@
     s.stats.interestPaid += (loanInterest + cardInt) / s.priceIndex;
     s.stats.interestEarned += depInt / s.priceIndex;
     s.stats.investGain += stockGain / s.priceIndex;
+    s.stats.realDeposit *= (1 + m.depositRate) / (1 + m.inflation);
+    s.stats.realStock *= (1 + m.stockShock) * (1 + m.stockReturn) / (1 + m.inflation);
 
     // двойник: откладывает 15% дохода в индекс
     s.twin = s.twin * (1 + m.stockShock) * (1 + m.stockReturn) + C.twinRate * b.income;
@@ -461,16 +547,18 @@
 
     // зарплата
     const career = s.age < 30 ? 0.05 : s.age < 40 ? 0.03 : s.age < 50 ? 0.015 : 0;
-    let growth = m.inflation * 0.9 + career + randn(s) * 0.02 - (m.crisis ? 0.03 : 0);
+    let growth = m.inflation * m.wageIndex + career * m.careerMult + randn(s) * 0.02 - m.wageShock;
     if (s.courseBoost) {
       if (rand(s) < C.courseChance) { growth += s.courseBoost; rep.notes.push('Обучение окупилось: зарплата выросла сильнее обычного.'); }
       else rep.notes.push('Обучение в этот раз не дало прибавки. Бывает.');
       s.courseBoost = 0;
     }
     const oldSalary = s.salary;
-    s.salary = Math.max(round(C.startSalary * 0.5), round(s.salary * (1 + growth)));
+    // нижний предел: в «Обычной» номинальный, как в v1; в странах с режимами — в текущих ценах
+    const floor = countryOf(s).classic ? C.startSalary * 0.5 : C.startSalary * 0.5 * s.priceIndex;
+    s.salary = Math.max(round(floor), round(s.salary * (1 + growth)));
     rep.salaryChange = s.salary / oldSalary - 1;
-    if (s.partner) s.partner.salary = round(s.partner.salary * (1 + m.inflation * 0.9 + career * 0.8 + randn(s) * 0.02));
+    if (s.partner) s.partner.salary = round(s.partner.salary * (1 + m.inflation * m.wageIndex + career * 0.8 * m.careerMult + randn(s) * 0.02));
 
     // счастье
     const diff = s.lifestyle - s.prevLifestyle;
@@ -534,6 +622,8 @@
     const twinReal = s.twin / PI, nwReal = nw / PI;
     if (twinReal > nwReal) lessons.push(`«Двойник», который каждый год просто откладывал 15% дохода в индексный фонд и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
     else lessons.push(`Ты обогнал «двойника», который откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
+    const K = countryOf(s);
+    if (!K.classic) lessons.push(whereLesson(s, K));
     if (s.stats.interestPaid > 0) lessons.push(`Ты заплатил банкам процентов на ${money(s.stats.interestPaid)}, а получил с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
     if (s.stats.cardYears > 0) lessons.push(`${s.stats.cardYears} г. ты жил с долгом по кредитке под 25–30% годовых. Это самый дорогой способ занимать.`);
     else lessons.push('Ни одного года с долгом по кредитке — отлично!');
@@ -549,6 +639,27 @@
       twin: s.twin, twinReal, avgHappy, priceIndex: PI, lessons,
       score: round(Math.max(0, nwReal) / 10000 + avgHappy * 10),
     };
+  }
+
+  const yearsWord = (n) => {
+    const a = n % 100, b = n % 10;
+    if (a >= 11 && a <= 14) return 'лет';
+    return b === 1 ? 'год' : b >= 2 && b <= 4 ? 'года' : 'лет';
+  };
+  const times = (x) => '×' + (x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x.toFixed(2)).replace('.', ',');
+
+  // Урок «где ты жил»: страна, годы по режимам, что это значило для вклада и акций
+  function whereLesson(s, K) {
+    const ys = s.stats.regimeYears;
+    const parts = Object.keys(D.REGIMES).filter((id) => ys[id]).sort((a, b) => ys[b] - ys[a])
+      .map((id) => `${D.REGIMES[id].name} — ${ys[id]} ${yearsWord(ys[id])}`);
+    const bad = D.BAD_REGIMES.reduce((a, id) => a + (ys[id] || 0), 0);
+    const dep = s.stats.realDeposit, st = s.stats.realStock;
+    return `Ты прожил жизнь в стране «${K.name}» (${K.motif}): ${parts.join(', ')}. Плохих лет — ${bad} из ${C.years}. ` +
+      `За это время рубль на вкладе в реальных деньгах стал ${times(dep)}, а рубль в индексе акций — ${times(st)}. ` +
+      (st < 1 && dep < 1 ? 'Здесь и вклад, и акции проиграли инфляции — ценность лучше сохраняли реальные вещи, например своё жильё. '
+        : st > dep ? 'Здесь акции обогнали вклад. ' : 'Здесь вклад обогнал акции. ') +
+      'В другой стране и в другую эпоху могло быть иначе: лучшая стратегия зависит от того, где и когда живёшь.';
   }
 
   // ---------- Советник ----------

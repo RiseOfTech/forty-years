@@ -3,7 +3,7 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v1';
+  const SAVE_KEY = 'forty-years-save-v2';
 
   let S = null;
   const ui = { amount: '', down: '', loan: '' };
@@ -23,8 +23,18 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 1 ? s : null;
+      return s && s.version === 2 ? s : null;
     } catch (e) { return null; }
+  }
+
+  // Страна новой партии. Временно — из адреса (?country=stable), пока нет экрана выбора.
+  function countryParam() {
+    try { return new URLSearchParams(window.location.search).get('country') || undefined; } catch (e) { return undefined; }
+  }
+  function startNewGame() {
+    S = E.newGame(undefined, { country: countryParam() });
+    ui.amount = ui.down = ui.loan = '';
+    save(); render();
   }
 
   // ---------- Тост ----------
@@ -232,9 +242,12 @@
 
   function renderEconomy() {
     const m = S.macro, p = S.prevMacro;
+    const R = m.regime && D.REGIMES[m.regime];
+    const regime = R ? `<div class="regime ${R.tone}"><span>Режим ${q('regime')}</span><b>${esc(R.name)} · ${m.regimeYear}-й год</b></div>` : '';
     return `
       <div class="card">
         <h2>Экономика ${m.crisis ? '<span class="tag bad">кризис</span>' : ''}</h2>
+        ${regime}
         <div class="eco">
           <div><span>Ключевая ставка ${q('keyRate')}</span><b>${pct(m.keyRate)}</b></div>
           <div><span>Вклады</span><b>${pct(m.depositRate)}</b></div>
@@ -246,7 +259,7 @@
           <div><span>Инфляция ${q('inflation')}</span><b>${pct(p.inflation)}</b></div>
           <div><span>Акции</span><b class="${(1 + p.stockShock) * (1 + p.stockReturn) - 1 >= 0 ? 'pos' : 'neg'}">${signed2((1 + p.stockShock) * (1 + p.stockReturn) - 1)}</b></div>
           <div><span>Недвижимость</span><b>${signed2(p.houseGrowth)}</b></div>
-          <div><span>Цены с начала</span><b>×${S.priceIndex.toFixed(2).replace('.', ',')}</b></div>
+          <div><span>Цены с начала</span><b>×${S.priceIndex >= 100 ? Math.round(S.priceIndex).toLocaleString('ru-RU') : S.priceIndex.toFixed(2).replace('.', ',')}</b></div>
         </div>` : '<div class="sub">Доходность акций и инфляцию этого года ты узнаешь только в конце года — как в жизни.</div>'}
       </div>`;
   }
@@ -492,11 +505,11 @@
     switch (act) {
       case 'newGame':
         if (S && !S.over && !confirm('Начать новую жизнь? Текущая игра будет потеряна.')) return;
-        S = E.newGame(); ui.amount = ui.down = ui.loan = ''; save(); render(); break;
+        startNewGame(); break;
       case 'continue': S = load(); render(); if (S && S.pending.length) showNextEvent(); break;
       case 'restart':
         if (!confirm('Начать новую жизнь? Текущая игра будет потеряна.')) return;
-        S = E.newGame(); ui.amount = ui.down = ui.loan = ''; save(); render(); break;
+        startNewGame(); break;
       case 'glossary': showGlossary(b.dataset.term); break;
       case 'lifestyle': doAct('lifestyle', +b.dataset.i); break;
       case 'fill': ui.amount = String(Math.floor(S.cash * +b.dataset.frac)); render(); break;

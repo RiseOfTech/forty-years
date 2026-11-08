@@ -19,4 +19,5 @@
 - Изменилась форма состояния — повысить версию сохранения (`SAVE_KEY` / `version` в `js/ui.js`).
 
 ## Процесс
-- Изменения ведутся через OpenSpec (`/opsx:propose` → `/opsx:apply` → `/opsx:archive`), одна ветка на один change.
+- Изменения ведутся через OpenSpec (`/opsx:propose` → `/opsx:apply` → `/change-review` → `/opsx:archive`), одна ветка на один change.
+- Ревью (`/change-review <name>`) — лучше в свежей сессии; пишет `openspec/changes/<name>/review.md`, код не правит.
