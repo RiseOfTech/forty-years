@@ -1,0 +1,47 @@
+schema: spec-driven
+
+context: |
+  Write all artifacts (proposal, design, specs, tasks) in Russian.
+  Pure HTML + CSS + JS: no build step, no dependencies, no ES modules; the game must run from file://.
+  All economics lives in js/engine.js and js/data.js; js/ui.js holds no formulas. engine.js must stay DOM-free and runnable in Node.
+  Randomness is deterministic via the seeded RNG (mulberry32); never use Math.random in the engine.
+  Countries, companies and banks are fictional archetypes ("по мотивам"), no real names or historical data.
+  The "Новичок" difficulty must keep playing like v1; new mechanics unlock by difficulty level.
+  IMPROVEMENTS.md (local, git-ignored) holds the agreed v2+ roadmap; section 13 lists the stages.
+
+rules:
+  tasks:
+    - Include a task to run `node tools/balance-sim.js` (extend bots if needed) and record results in SPEC.md
+    - Include a task to update SPEC.md to match the change
+    - Bump the localStorage save version when the state shape changes
+
+# Project context (optional)
+# Add only constraints that should guide OpenSpec artifacts and workflows.
+# Include constraints an agent cannot infer by reading the code.
+# Keep general project documentation and discoverable codebase facts out.
+# Example:
+#   context: |
+#     Designs and tasks must cover Windows, macOS, and Linux
+#     Write all artifacts in Spanish
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

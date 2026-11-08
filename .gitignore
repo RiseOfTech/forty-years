@@ -11,3 +11,9 @@ IMPROVEMENTS.md
 
 # Node (на будущее)
 node_modules/
+
+# Claude Code: личные настройки и разрешения (общие команды и скилы в .claude/ коммитятся)
+.claude/settings.local.json
+
+# Логи
+*.log
