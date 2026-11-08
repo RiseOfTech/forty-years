@@ -2,6 +2,15 @@ schema: spec-driven
 
 context: |
   Write all artifacts (proposal, design, specs, tasks) in Russian.
+  Keep in English only what the OpenSpec parser and validator read:
+  - `## Purpose`, `## Requirements`, the `### Requirement:` prefix;
+  - the keywords `SHALL`, `MUST`, `MUST NOT` in requirement text (not «ДОЛЖЕН»/«ДОЛЖНО»);
+  - `#### Scenario:`, `**WHEN**`, `**THEN**`, `**AND**`;
+  - `## Why`, `## What Changes`, `## Capabilities`, `### New Capabilities`, `### Modified Capabilities`, `## Impact` in proposals;
+  - `## ADDED/MODIFIED/REMOVED/RENAMED Requirements` in deltas;
+  - capability ids, `# <id> Specification` lines, directory and file names;
+  - anything in backticks and code blocks.
+  Requirement and scenario names are written in Russian.
   Pure HTML + CSS + JS: no build step, no dependencies, no ES modules; the game must run from file://.
   All economics lives in js/engine.js and js/data.js; js/ui.js holds no formulas. engine.js must stay DOM-free and runnable in Node.
   Randomness is deterministic via the seeded RNG (mulberry32); never use Math.random in the engine.

@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Отбор событий года
-В начале каждого года, кроме первого, движок ДОЛЖЕН составлять очередь событий в таком порядке:
+В начале каждого года, кроме первого, движок MUST составлять очередь событий в таком порядке:
 1. `regimeChange`, если в стране с режимами в этом году сменился режим;
 2. `debtCrisis`, если долг по кредитке больше `max(доход года, 600 000 · PI)`;
 3. `crisis`, если год кризисный;
@@ -25,7 +25,7 @@
 - **THEN** в очереди сначала «Экономика меняется», затем «Кризис на рынке»
 
 ### Requirement: Набор событий v1
-В игре ДОЛЖНЫ быть 23 события: принудительные `regimeChange`, `debtCrisis`, `crisis`, `layoff` и случайные `pyramid`, `scam`, `hype`, `lottery`, `car`, `gadget`, `illness`, `repair`, `bonus`, `inheritance`, `friendLoan`, `parents`, `wedding`, `kid`, `relocation`, `rentHike`, `subsidy`, `taxRefund`, `pensionTalk`. Разовые (`once`): `pyramid`, `scam`, `inheritance`, `wedding`, `subsidy`, `pensionTalk`.
+В игре MUST быть 23 события: принудительные `regimeChange`, `debtCrisis`, `crisis`, `layoff` и случайные `pyramid`, `scam`, `hype`, `lottery`, `car`, `gadget`, `illness`, `repair`, `bonus`, `inheritance`, `friendLoan`, `parents`, `wedding`, `kid`, `relocation`, `rentHike`, `subsidy`, `taxRefund`, `pensionTalk`. Разовые (`once`): `pyramid`, `scam`, `inheritance`, `wedding`, `subsidy`, `pensionTalk`.
 
 #### Scenario: Свадьба один раз
 - **WHEN** свадьба уже была
