@@ -1,36 +1,351 @@
-/* Баланс: 4 стратегии ботов × 200 партий. Запуск: node tools/balance-sim.js */
+/* Баланс «Сорока лет».
+   node tools/balance-sim.js [--country <id|all>] [--runs <n>] [--seed <n>]
+   node tools/balance-sim.js --legacy   — регрессия v1 в стране «Обычная» */
+'use strict';
 const E = require('../js/engine.js');
-const bad = (s) => { for (const k of ['cash','deposit','stocks','card','salary','happiness','priceIndex']) if (!isFinite(s[k])) return k; if (s.cash < -1) return 'negcash'; return null; };
-const strategies = {
-  spender: (s) => { E.act(s,'lifestyle',3); },
-  saver: (s) => { E.act(s,'lifestyle',1); E.act(s,'payCard',s.cash); E.act(s,'deposit',s.cash); },
+
+// ---------- Параметры ----------
+function parseArgs(argv) {
+  const o = { country: 'all', runs: 200, seed: 1000, legacy: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--legacy') o.legacy = true;
+    else if (a === '--country') o.country = argv[++i];
+    else if (a === '--runs') o.runs = parseInt(argv[++i], 10);
+    else if (a === '--seed') o.seed = parseInt(argv[++i], 10);
+    else { console.error('Неизвестный параметр: ' + a); process.exit(2); }
+  }
+  if (!(o.runs > 0) || !isFinite(o.seed)) { console.error('Неверные --runs или --seed'); process.exit(2); }
+  return o;
+}
+
+const med = (a) => { a = [...a].sort((x, y) => x - y); return a[a.length >> 1]; };
+const p10 = (a) => { a = [...a].sort((x, y) => x - y); return a[Math.floor(a.length * 0.1)]; };
+
+// ---------- Регрессия v1 ----------
+// Прежние 4 бота с прежней логикой событий, сиды 1000–1199. Код ботов не менять:
+// любое отличие ломает сравнение с записанной таблицей.
+const LEGACY_EXPECTED = {
+  spender: { nw: -846375, cov: 0.326, happy: 36.44, twin: 11550554, pi: 13.7341, sum: 149835091,
+    grades: { 'В долговой яме': 130, 'Придётся работать дальше': 31, 'Бедная старость': 29, 'Обеспеченная пенсия': 5, 'Скромная пенсия': 5 } },
+  saver: { nw: 27408279, cov: 2.1071, happy: 60.18, twin: 13097991, pi: 13.3744, sum: 5582085600,
+    grades: { 'Финансово свободен': 155, 'Скромная пенсия': 10, 'Придётся работать дальше': 4, 'Обеспеченная пенсия': 30, 'Бедная старость': 1 } },
+  typical: { nw: 11879622, cov: 0.8448, happy: 64.81, twin: 12506873, pi: 13.3744, sum: 2701496977,
+    grades: { 'Обеспеченная пенсия': 33, 'Скромная пенсия': 121, 'Придётся работать дальше': 37, 'Финансово свободен': 9 } },
+  investor: { nw: 88495886, cov: 6.1487, happy: 61.54, twin: 19585688, pi: 13.0772, sum: 20287128151,
+    grades: { 'Финансово свободен': 198, 'Обеспеченная пенсия': 2 } },
+};
+
+function legacyBad(s) {
+  for (const k of ['cash', 'deposit', 'stocks', 'card', 'salary', 'happiness', 'priceIndex']) if (!isFinite(s[k])) return k;
+  if (s.cash < -1) return 'negcash';
+  return null;
+}
+
+const LEGACY_BOTS = {
+  spender: (s) => { E.act(s, 'lifestyle', 3); },
+  saver: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); E.act(s, 'deposit', s.cash); },
   typical: (s) => {
-    let best=0; for(let i=0;i<4;i++){ s.lifestyle=i; const b=E.budget(s); if(b.balance>=0.1*b.income) best=i; }
-    E.act(s,'lifestyle',best); E.act(s,'payCard',s.cash); E.act(s,'deposit',s.cash);
+    let best = 0; for (let i = 0; i < 4; i++) { s.lifestyle = i; const b = E.budget(s); if (b.balance >= 0.1 * b.income) best = i; }
+    E.act(s, 'lifestyle', best); E.act(s, 'payCard', s.cash); E.act(s, 'deposit', s.cash);
   },
   investor: (s) => {
-    E.act(s,'lifestyle',1); E.act(s,'payCard',s.cash);
-    const b=E.budget(s); const cushion=(b.expenses+b.loans)/2;
-    if (s.deposit < cushion) E.act(s,'deposit',Math.min(s.cash,cushion-s.deposit));
-    if (s.cooldowns.course===0 && s.age<45) E.act(s,'course');
-    if (s.cooldowns.job===0 && s.age<50) E.act(s,'jobHunt');
-    E.act(s,'buyStocks',s.cash);
+    E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash);
+    const b = E.budget(s); const cushion = (b.expenses + b.loans) / 2;
+    if (s.deposit < cushion) E.act(s, 'deposit', Math.min(s.cash, cushion - s.deposit));
+    if (s.cooldowns.course === 0 && s.age < 45) E.act(s, 'course');
+    if (s.cooldowns.job === 0 && s.age < 50) E.act(s, 'jobHunt');
+    E.act(s, 'buyStocks', s.cash);
   },
 };
-for (const [name, strat] of Object.entries(strategies)) {
-  const res=[]; const grades={};
-  for (let i=0;i<200;i++){
-    const s=E.newGame(1000+i);
-    while(!s.over){
-      let guard=0;
-      while(s.pending.length && guard++<10){ const ev=E.currentEvent(s); let idx=ev.choices.findIndex(c=>!c.disabled); if(name==='investor'){ const n=ev.choices.length; idx = ev.choices.findIndex((c,j)=>!c.disabled && (/Отказ|Пропуст|Не покуп|Положить|Ничего|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Купить квартиру/.test(c.label))); if(idx<0) idx=ev.choices.findIndex(c=>!c.disabled);} const r=E.resolveEvent(s,idx); if(!r) throw new Error('resolve failed '+ev.id); }
-      strat(s);
-      const r=E.endYear(s); if(!r) throw new Error('endYear null');
-      const b=bad(s); if(b) throw new Error(name+' seed '+(1000+i)+' bad '+b+' age '+s.age);
+const LEGACY_PICK = /Отказ|Пропуст|Не покуп|Положить|Ничего|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Купить квартиру/;
+
+function runLegacy() {
+  const out = {};
+  for (const [name, strat] of Object.entries(LEGACY_BOTS)) {
+    const res = []; const grades = {};
+    for (let i = 0; i < 200; i++) {
+      const s = E.newGame(1000 + i);
+      while (!s.over) {
+        let guard = 0;
+        while (s.pending.length && guard++ < 10) {
+          const ev = E.currentEvent(s);
+          let idx = ev.choices.findIndex((c) => !c.disabled);
+          if (name === 'investor') {
+            idx = ev.choices.findIndex((c) => !c.disabled && LEGACY_PICK.test(c.label));
+            if (idx < 0) idx = ev.choices.findIndex((c) => !c.disabled);
+          }
+          if (!E.resolveEvent(s, idx)) throw new Error('resolve failed ' + ev.id);
+        }
+        strat(s);
+        if (!E.endYear(s)) throw new Error('endYear null');
+        const b = legacyBad(s); if (b) throw new Error(name + ' seed ' + (1000 + i) + ' bad ' + b + ' age ' + s.age);
+      }
+      res.push(s.final); grades[s.final.grade.title] = (grades[s.final.grade.title] || 0) + 1;
     }
-    res.push(s.final); grades[s.final.grade.title]=(grades[s.final.grade.title]||0)+1;
+    out[name] = {
+      nw: Math.round(med(res.map((f) => f.netWorthReal))),
+      cov: +med(res.map((f) => f.coverage)).toFixed(4),
+      happy: +med(res.map((f) => f.avgHappy)).toFixed(2),
+      twin: Math.round(med(res.map((f) => f.twinReal))),
+      pi: +med(res.map((f) => f.priceIndex)).toFixed(4),
+      sum: res.reduce((a, f) => a + Math.round(f.netWorthReal), 0),
+      grades,
+    };
   }
-  const med=a=>{a=[...a].sort((x,y)=>x-y);return a[a.length>>1]};
-  console.log(name.padEnd(9),'median NW real',Math.round(med(res.map(f=>f.netWorthReal))/1e3)+'k','cov',med(res.map(f=>f.coverage)).toFixed(2),'happy',med(res.map(f=>f.avgHappy)).toFixed(0),'twin',Math.round(med(res.map(f=>f.twinReal))/1e3)+'k','PI',med(res.map(f=>f.priceIndex)).toFixed(1));
-  console.log('   ',JSON.stringify(grades));
+  return out;
 }
+
+function legacyMain() {
+  const got = runLegacy();
+  let fails = 0;
+  for (const [name, r] of Object.entries(got)) {
+    console.log(name.padEnd(9), 'median NW real', Math.round(r.nw / 1e3) + 'k', 'cov', r.cov.toFixed(2), 'happy', r.happy.toFixed(0),
+      'twin', Math.round(r.twin / 1e3) + 'k', 'PI', r.pi.toFixed(1));
+    console.log('   ', JSON.stringify(r.grades));
+    const exp = LEGACY_EXPECTED[name];
+    if (!exp) { console.log('    нет записанной таблицы:', JSON.stringify(r)); fails++; continue; }
+    for (const k of ['nw', 'cov', 'happy', 'twin', 'pi', 'sum']) {
+      if (r[k] !== exp[k]) { console.log(`    РАСХОЖДЕНИЕ ${k}: ожидалось ${exp[k]}, получено ${r[k]}`); fails++; }
+    }
+    const keys = new Set([...Object.keys(exp.grades), ...Object.keys(r.grades)]);
+    for (const g of keys) {
+      if ((exp.grades[g] || 0) !== (r.grades[g] || 0)) { console.log(`    РАСХОЖДЕНИЕ звание «${g}»: ожидалось ${exp.grades[g] || 0}, получено ${r.grades[g] || 0}`); fails++; }
+    }
+  }
+  console.log(fails ? `\nLEGACY FAIL: ${fails} расхождений с v1` : '\nLEGACY PASS: совпадает с v1');
+  process.exit(fails ? 1 : 0);
+}
+
+// ---------- Обычный прогон: боты × страны ----------
+const D = globalThis.GameData;
+const COUNTRY_IDS = Object.keys(D.COUNTRIES);
+const BAD = new Set(D.BAD_REGIMES);
+// Целевые коридоры критерия 5 (доля плохих лет, средняя плохая полоса в годах), допуск ±30%
+const TARGETS = { stable: { bad: 0.08, streak: 1.2 }, commodity: { bad: 0.35, streak: 3.5 }, chronic: { bad: 0.80, streak: 10 } };
+const TOL = 0.3;
+const MIN_CHRONIC_COVERAGE = 0.7;
+
+// Проверка целостности после каждого года
+function integrity(s) {
+  for (const k of ['cash', 'deposit', 'stocks', 'card', 'salary', 'happiness', 'priceIndex']) if (!Number.isFinite(s[k])) return k + '=' + s[k];
+  for (const l of s.loans) if (!Number.isFinite(l.balance)) return 'loan «' + l.name + '»=' + l.balance;
+  if (s.home && !Number.isFinite(s.home.value)) return 'home=' + s.home.value;
+  if (s.partner && !Number.isFinite(s.partner.salary)) return 'partner.salary=' + s.partner.salary;
+  if (s.cash < -1) return 'cash<0 (' + s.cash + ')';
+  return null;
+}
+
+// Общая разумная политика событий: отказ от сомнительного, без лишних трат и кредитов
+const SAFE = /Отказ|Пропуст|Не покуп|Положить трубку|Ничего не делать|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Пока продолжу|Понятно|Задуматься|Заплатить|Лечиться по ДМС|Платная клиника|Помочь частично|Просто расписаться|Пока подождём|Согласиться|Реструктуризация/;
+function pickSafe(ev, prefer) {
+  const ok = (c) => !c.disabled;
+  let i = prefer ? ev.choices.findIndex((c) => ok(c) && prefer.test(c.label)) : -1;
+  if (i < 0) i = ev.choices.findIndex((c) => ok(c) && SAFE.test(c.label));
+  if (i < 0) i = ev.choices.findIndex(ok);
+  return i;
+}
+
+// Общий слой карьеры (все, кроме spender): обучение раз в 5 лет до 45, поиск работы раз в 3 года до 50.
+// Расписание по возрасту, а не по исходу: в год сокращения поиск невозможен и пропускается, а не сдвигается,
+// чтобы у всех ботов был один и тот же план карьеры.
+function career(s, ctx) {
+  const y = s.age - E.CONFIG.startAge;
+  if (y % E.CONFIG.courseCooldown === 0 && s.age < 45) { ctx.courses++; E.act(s, 'course'); }
+  if (y % E.CONFIG.jobCooldown === 0 && s.age < 50) { ctx.jobs++; if (s.employed >= 1) E.act(s, 'jobHunt'); }
+}
+const cushionOf = (s) => { const b = E.budget(s); return (b.expenses + b.loans) / 2; };
+function topUpCushion(s) {
+  const c = cushionOf(s);
+  if (s.deposit < c) E.act(s, 'deposit', Math.min(s.cash, c - s.deposit));
+  return c;
+}
+function investRest(s) { if (s.cash > 0) E.act(s, 'buyStocks', s.cash); }
+
+const BOTS = {
+  spender: {
+    desc: 'всегда «Роскошный», ничего не копит',
+    career: false,
+    event: (s, ev) => ev.choices.findIndex((c) => !c.disabled),
+    year: (s) => { E.act(s, 'lifestyle', 3); },
+  },
+  cash: {
+    desc: '«Обычный», всё держит наличными',
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); },
+  },
+  saver: {
+    desc: '«Обычный», всё на вклад',
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); E.act(s, 'deposit', s.cash); },
+  },
+  investor: {
+    desc: 'подушка на вкладе, остальное в акции',
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); topUpCushion(s); investRest(s); },
+  },
+  balanced: {
+    desc: 'подушка, остальное 60/40 акции/вклад, после 50 лет 30/70',
+    year: (s) => {
+      E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash);
+      const c = topUpCushion(s);
+      const share = s.age < 50 ? 0.6 : 0.3;
+      const pool = s.stocks + Math.max(0, s.deposit - c) + s.cash;
+      const want = share * pool;
+      if (s.stocks > want && !s.macro.crisis) { E.act(s, 'sellStocks', s.stocks - want); }
+      else if (s.stocks < want) E.act(s, 'buyStocks', Math.min(s.cash, want - s.stocks));
+      if (s.cash > 0) E.act(s, 'deposit', s.cash);
+    },
+  },
+  homeowner: {
+    desc: 'копит на взнос и как можно раньше покупает квартиру, остальное на вклад',
+    prefer: /Купить квартиру/,
+    year: (s) => {
+      E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash);
+      if (!s.home) {
+        const down = Math.ceil(E.homePrice(s) * E.CONFIG.minDown / 1000) * 1000;
+        if (s.cash + s.deposit >= down) {
+          if (s.cash < down) E.act(s, 'withdraw', down - s.cash);
+          E.act(s, 'buyHome', down);
+        }
+      }
+      if (s.cash > 0) E.act(s, 'deposit', s.cash);
+    },
+  },
+  panic: {
+    desc: 'как investor, но в кризис продаёт все акции и 2 года держит деньги на вкладе',
+    prefer: /Продать все акции/,
+    year: (s, ctx) => {
+      E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash);
+      if (s.macro.crisis) ctx.outUntil = s.year + 1;
+      topUpCushion(s);
+      if (ctx.outUntil && s.year <= ctx.outUntil) { if (s.cash > 0) E.act(s, 'deposit', s.cash); return; }
+      if (ctx.outUntil) { const extra = s.deposit - cushionOf(s); if (extra > 0) E.act(s, 'withdraw', extra); ctx.outUntil = 0; }
+      investRest(s);
+    },
+  },
+};
+
+function playGame(botName, country, seed) {
+  const bot = BOTS[botName];
+  const s = E.newGame(seed, { country });
+  const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [] };
+  while (!s.over) {
+    ctx.regimes.push(s.macro.regime);
+    let guard = 0;
+    while (s.pending.length) {
+      if (guard++ > 10) throw new Error(`${botName}/${country}/сид ${seed}/возраст ${s.age}: зациклились события`);
+      const ev = E.currentEvent(s);
+      const idx = bot.event ? bot.event(s, ev) : pickSafe(ev, bot.prefer);
+      if (!E.resolveEvent(s, idx)) throw new Error(`${botName}/${country}/сид ${seed}/возраст ${s.age}: не удалось решить событие ${ev.id}`);
+    }
+    if (bot.career !== false) career(s, ctx);
+    bot.year(s, ctx);
+    const age = s.age;
+    if (!E.endYear(s)) throw new Error(`${botName}/${country}/сид ${seed}/возраст ${age}: endYear вернул null`);
+    const b = integrity(s);
+    if (b) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сид ${seed}, возраст ${age}: ${b}`);
+  }
+  return { final: s.final, ctx };
+}
+
+const fmtM = (x) => (x / 1e6).toFixed(1).replace('.', ',') + ' млн';
+const pad = (x, n) => String(x).padEnd(n);
+const lpad = (x, n) => String(x).padStart(n);
+
+function regimeStats(games) {
+  const counts = {}; let total = 0, bad = 0; const streaks = [];
+  for (const g of games) {
+    let run = 0;
+    for (const r of g.ctx.regimes) {
+      counts[r] = (counts[r] || 0) + 1; total++;
+      if (BAD.has(r)) { bad++; run++; } else { if (run) streaks.push(run); run = 0; }
+    }
+    if (run) streaks.push(run);
+  }
+  return {
+    share: Object.fromEntries(Object.entries(counts).map(([k, v]) => [k, v / total])),
+    bad: bad / total,
+    streak: streaks.length ? streaks.reduce((a, b) => a + b, 0) / streaks.length : 0,
+    pi: med(games.map((g) => g.final.priceIndex)),
+  };
+}
+
+function runCountry(country, runs, seed) {
+  const rows = {}; const all = [];
+  for (const name of Object.keys(BOTS)) {
+    const games = [];
+    for (let i = 0; i < runs; i++) games.push(playGame(name, country, seed + i));
+    const f = games.map((g) => g.final);
+    const grades = {};
+    f.forEach((x) => (grades[x.grade.title] = (grades[x.grade.title] || 0) + 1));
+    const top = Object.entries(grades).sort((a, b) => b[1] - a[1])[0];
+    rows[name] = {
+      nw: med(f.map((x) => x.netWorthReal)), p10: p10(f.map((x) => x.netWorthReal)),
+      cov: med(f.map((x) => x.coverage)), happy: med(f.map((x) => x.avgHappy)),
+      grade: `${top[0]} (${Math.round(top[1] / runs * 100)}%)`,
+      courses: games.map((g) => g.ctx.courses), jobs: games.map((g) => g.ctx.jobs),
+    };
+    all.push(...games);
+  }
+  const best = Object.keys(rows).sort((a, b) => rows[b].cov - rows[a].cov)[0];
+  return { rows, best, regimes: D.COUNTRIES[country].classic ? null : regimeStats(all) };
+}
+
+function printCountry(id, r) {
+  const K = D.COUNTRIES[id];
+  console.log(`\n=== ${K.name}${K.motif ? ' (' + K.motif + ')' : ''} [${id}] ===`);
+  console.log(pad('бот', 10) + lpad('капитал', 11) + lpad('P10', 11) + lpad('покрытие', 10) + lpad('счастье', 9) + '  частое звание');
+  for (const [name, x] of Object.entries(r.rows)) {
+    console.log(pad(name, 10) + lpad(fmtM(x.nw), 11) + lpad(fmtM(x.p10), 11) + lpad(x.cov.toFixed(2), 10) + lpad(x.happy.toFixed(0), 9) + '  ' + x.grade);
+  }
+  console.log(`лучший бот (по медиане покрытия): ${r.best}`);
+  if (r.regimes) {
+    const g = r.regimes;
+    const share = Object.entries(g.share).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${D.REGIMES[k].name} ${(v * 100).toFixed(0)}%`).join(', ');
+    console.log(`режимы: ${share}`);
+    console.log(`плохие годы: ${(g.bad * 100).toFixed(0)}%, средняя плохая полоса ${g.streak.toFixed(1)} г., медианный рост цен ×${g.pi < 100 ? g.pi.toFixed(1) : Math.round(g.pi)}`);
+  }
+}
+
+function criteria(res) {
+  const out = [];
+  const add = (name, pass, detail) => out.push({ name, pass, detail });
+  const regimeIds = COUNTRY_IDS.filter((c) => !D.COUNTRIES[c].classic);
+  const bests = regimeIds.map((c) => res[c].best);
+  add('1. лучший бот зависит от страны', new Set(bests).size > 1, regimeIds.map((c, i) => `${c}: ${bests[i]}`).join(', '));
+  add('2. медиана капитала spender < 0 везде', COUNTRY_IDS.every((c) => res[c].rows.spender.nw < 0),
+    COUNTRY_IDS.map((c) => `${c}: ${fmtM(res[c].rows.spender.nw)}`).join(', '));
+  add('3. panic беднее investor везде', COUNTRY_IDS.every((c) => res[c].rows.panic.nw < res[c].rows.investor.nw),
+    COUNTRY_IDS.map((c) => `${c}: ${fmtM(res[c].rows.panic.nw)} < ${fmtM(res[c].rows.investor.nw)}`).join(', '));
+  const ch = res.chronic.rows[res.chronic.best].cov;
+  add(`4. в chronic покрытие лучшего бота ≥ ${MIN_CHRONIC_COVERAGE}`, ch >= MIN_CHRONIC_COVERAGE, `${res.chronic.best}: ${ch.toFixed(2)}`);
+  const inBand = (v, t) => v >= t * (1 - TOL) && v <= t * (1 + TOL);
+  add('5. плохие годы и полосы в коридорах ±30%', regimeIds.every((c) => inBand(res[c].regimes.bad, TARGETS[c].bad) && inBand(res[c].regimes.streak, TARGETS[c].streak)),
+    regimeIds.map((c) => `${c}: ${(res[c].regimes.bad * 100).toFixed(0)}% (цель ${TARGETS[c].bad * 100}%), ${res[c].regimes.streak.toFixed(1)} г. (цель ${TARGETS[c].streak})`).join('; '));
+  return out;
+}
+
+function main(o) {
+  const ids = o.country === 'all' ? COUNTRY_IDS : [o.country];
+  for (const c of ids) if (!D.COUNTRIES[c]) { console.error('Неизвестная страна: ' + c + ' (есть: ' + COUNTRY_IDS.join(', ') + ')'); process.exit(2); }
+  console.log(`Боты: ${Object.keys(BOTS).length}, партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}`);
+  const res = {};
+  for (const c of ids) { res[c] = runCountry(c, o.runs, o.seed); printCountry(c, res[c]); }
+  if (o.country !== 'all') { console.log('\nКритерии баланса проверяются только при прогоне по всем странам.'); return 0; }
+  console.log('\n=== Критерии баланса ===');
+  const cr = criteria(res);
+  for (const x of cr) console.log(`${x.pass ? 'PASS' : 'FAIL'}  ${x.name}\n      ${x.detail}`);
+  const failed = cr.filter((x) => !x.pass).length;
+  console.log(failed ? `\nFAIL: не выполнено критериев — ${failed}` : '\nPASS: все критерии выполнены');
+  return failed ? 1 : 0;
+}
+
+// ---------- Точка входа ----------
+if (require.main === module) {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.legacy) legacyMain();
+  else {
+    try { process.exitCode = main(opts); }
+    catch (e) { console.error('\nОШИБКА: ' + e.message); process.exit(1); }
+  }
+}
+
+module.exports = { BOTS, playGame, runCountry, criteria, printCountry };

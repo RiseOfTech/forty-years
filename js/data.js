@@ -7,7 +7,11 @@
   function money(x) {
     if (!isFinite(x)) return '—';
     const a = Math.abs(x), sign = x < 0 ? '−' : '';
-    if (a >= 1e6) return sign + (a / 1e6).toFixed(a >= 1e8 ? 0 : a >= 1e7 ? 1 : 2).replace('.', ',') + ' млн ₽';
+    // крупные единицы: 2 знака до ×10, 1 знак до ×100, дальше целые (как «млн» в v1)
+    const big = (unit, name) => sign + (a / unit).toFixed(a >= unit * 100 ? 0 : a >= unit * 10 ? 1 : 2).replace('.', ',') + ' ' + name + ' ₽';
+    if (a >= 1e12) return big(1e12, 'трлн');
+    if (a >= 1e9) return big(1e9, 'млрд');
+    if (a >= 1e6) return big(1e6, 'млн');
     if (a >= 1e3) return sign + Math.round(a / 1e3).toLocaleString('ru-RU') + ' тыс ₽';
     return sign + Math.round(a) + ' ₽';
   }
@@ -61,6 +65,137 @@
     },
   };
 
+  // ---------- Режимы экономики ----------
+  // Все ставки и доли — дроби (0.04 = 4%). Доходность акций и жилья — реальная, сверх инфляции.
+  // inf*: среднее, разброс, пределы инфляции; key*: ключевая = keyMult·инфл + keyPremium, в пределах keyMin–keyMax;
+  // stockReal/stockVol: акции; houseReal/houseVol: жильё; wageIndex: доля инфляции в индексации зарплаты;
+  // careerMult: множитель карьерного роста; wageShock: поправка к росту зарплаты; layoff: шанс сокращения;
+  // shockMin/shockMax: падение акций при входе в режим (0 — нет шока); rebound: прибавка к акциям 2 некризисных года после шока.
+  const REGIMES = {
+    growth: {
+      name: 'Рост', tone: 'good',
+      desc: 'Экономика растёт. Цены растут умеренно, компании нанимают, зарплаты обгоняют инфляцию, акции в среднем дорожают. Вклад едва опережает инфляцию.',
+      lesson: 'В хорошие годы легко поверить, что так будет всегда. Именно сейчас стоит собрать подушку и откладывать: плохие времена приходят без предупреждения, а копить в них намного труднее.',
+      infMean: 0.04, infSd: 0.01, infMin: 0.015, infMax: 0.08,
+      keyMult: 1, keyPremium: 0.02, keyMin: 0.01, keyMax: 0.30,
+      stockReal: 0.085, stockVol: 0.15, houseReal: 0.02, houseVol: 0.04,
+      wageIndex: 1.0, careerMult: 1.0, wageShock: 0, layoff: 0.03,
+      shockMin: 0, shockMax: 0, rebound: 0,
+    },
+    stagnation: {
+      name: 'Стагнация', tone: 'neutral',
+      desc: 'Экономика топчется на месте. Цены почти не растут, ставки низкие, вклады приносят мало. Акции растут медленно, жильё понемногу дешевеет, повышения на работе редкие.',
+      lesson: 'Когда ставки низкие, вклад почти ничего не приносит, и хочется искать «доходность повыше». Это время, когда активнее всего работают пирамиды и сомнительные проекты. Скромная, но честная доходность лучше обещанной высокой.',
+      infMean: 0.02, infSd: 0.008, infMin: 0, infMax: 0.04,
+      keyMult: 1, keyPremium: 0.005, keyMin: 0.0025, keyMax: 0.10,
+      stockReal: 0.02, stockVol: 0.12, houseReal: -0.01, houseVol: 0.04,
+      wageIndex: 0.6, careerMult: 0.5, wageShock: 0, layoff: 0.05,
+      shockMin: 0, shockMax: 0, rebound: 0,
+    },
+    recession: {
+      name: 'Рецессия', tone: 'bad',
+      desc: 'Экономика сжимается. Рынок акций обвалился, компании массово сокращают людей, жильё дешевеет. Зарплаты растут медленнее цен.',
+      lesson: 'Рецессии обычно короткие, а рынок после них восстанавливается. Главное в рецессию — не потерять работу без подушки и не продавать акции на дне. Кто держит или докупает, обычно выигрывает на отскоке.',
+      infMean: 0.08, infSd: 0.02, infMin: 0.03, infMax: 0.15,
+      keyMult: 1, keyPremium: 0.01, keyMin: 0.03, keyMax: 0.30,
+      stockReal: 0, stockVol: 0.08, houseReal: -0.05, houseVol: 0.04,
+      wageIndex: 0.9, careerMult: 1.0, wageShock: 0.03, layoff: 0.25,
+      shockMin: 0.25, shockMax: 0.45, rebound: 0.07,
+    },
+    stagflation: {
+      name: 'Стагфляция', tone: 'bad',
+      desc: 'Цены быстро растут, а экономика стоит. Центробанк держит ставку ниже инфляции, поэтому вклад проигрывает росту цен. Зарплаты отстают от цен, акции скачут.',
+      lesson: 'Стагфляция тихо съедает сбережения: каждый год вклад покупает меньше. Деньги под матрасом теряют ещё быстрее. Защищают реальные активы — акции компаний, которые могут поднимать цены, и своё жильё. Долг с фиксированной ставкой в такие годы обесценивается.',
+      infMean: 0.15, infSd: 0.03, infMin: 0.10, infMax: 0.25,
+      keyMult: 0.85, keyPremium: 0, keyMin: 0.05, keyMax: 0.40,
+      stockReal: 0.02, stockVol: 0.20, houseReal: -0.02, houseVol: 0.04,
+      wageIndex: 0.85, careerMult: 0.5, wageShock: 0, layoff: 0.07,
+      shockMin: 0, shockMax: 0, rebound: 0,
+    },
+    fxCrisis: {
+      name: 'Валютный кризис', tone: 'bad',
+      desc: 'Национальная валюта резко обесценилась. Цены взлетают, центробанк поднимает ставку, рынок акций падает, компании сокращают людей. Зарплаты сильно отстают от цен.',
+      lesson: 'Валютный кризис бьёт по всем, кто хранит всё в одной валюте и в одном месте. Подушка помогает пережить сокращение, а высокие ставки по вкладу в такие годы — шанс, но только если инфляция не обгоняет их. Не бери новые кредиты: ставки сейчас огромные.',
+      infMean: 0.35, infSd: 0.10, infMin: 0.20, infMax: 0.60,
+      keyMult: 0.8, keyPremium: 0.02, keyMin: 0.20, keyMax: 0.80,
+      stockReal: 0, stockVol: 0.20, houseReal: -0.10, houseVol: 0.04,
+      wageIndex: 0.7, careerMult: 0, wageShock: 0, layoff: 0.20,
+      shockMin: 0.30, shockMax: 0.50, rebound: 0.12,
+    },
+    hyper: {
+      name: 'Гиперинфляция', tone: 'bad',
+      desc: 'Цены удваиваются за год, а то и быстрее. Ставки по вкладам сильно ниже инфляции, наличные тают на глазах. Акции и жильё в номинале растут, но очень неровно.',
+      lesson: 'При гиперинфляции деньги нельзя держать: ни наличными, ни на вкладе. Сохраняют ценность только реальные вещи — жильё, доли в компаниях. Долги с фиксированной ставкой почти исчезают, а зарплату важно сразу превращать во что-то, что не обесценивается.',
+      infMean: 0.90, infSd: 0.30, infMin: 0.50, infMax: 2.00,
+      keyMult: 0.6, keyPremium: 0, keyMin: 0.30, keyMax: 1.50,
+      stockReal: 0.06, stockVol: 0.40, houseReal: 0, houseVol: 0.10,
+      wageIndex: 0.85, careerMult: 0, wageShock: 0, layoff: 0.10,
+      shockMin: 0, shockMax: 0, rebound: 0,
+    },
+  };
+  const BAD_REGIMES = ['recession', 'stagflation', 'fxCrisis', 'hyper'];
+
+  // ---------- Страны ----------
+  // classic: экономика v1 без режимов. Остальные: start — стартовое распределение, duration — [мин, макс] лет,
+  // matrix — вероятности переходов (без перехода в себя), ratePremium — надбавка к ключевой, overrides — замена параметров режимов.
+  const COUNTRIES = {
+    classic: {
+      id: 'classic', name: 'Обычная (как в первой версии)', motif: '', risk: 1, classic: true,
+      traits: ['Инфляция около 6%', 'Кризис примерно раз в 10 лет', 'После кризиса рынок отскакивает'],
+    },
+    stable: {
+      id: 'stable', name: 'Стабильная', motif: 'по мотивам Европы', risk: 1,
+      traits: ['Низкая инфляция и низкие ставки', 'Кризисы редкие и короткие', 'Вклад почти не приносит дохода'],
+      ratePremium: 0,
+      regimes: ['growth', 'stagnation', 'recession', 'stagflation'],
+      start: { growth: 0.6, stagnation: 0.4 },
+      duration: { growth: [5, 10], stagnation: [3, 8], recession: [1, 1], stagflation: [2, 3] },
+      matrix: {
+        growth: { stagnation: 0.50, recession: 0.45, stagflation: 0.05 },
+        stagnation: { growth: 0.60, recession: 0.35, stagflation: 0.05 },
+        recession: { growth: 0.65, stagnation: 0.35 },
+        stagflation: { stagnation: 0.50, recession: 0.50 },
+      },
+      // низкие реальные ставки по вкладам и сильный рынок акций
+      overrides: {
+        growth: { infMean: 0.025, keyPremium: 0.01, stockReal: 0.09 },
+        stagnation: { infMean: 0.01, stockReal: 0.035 },
+      },
+    },
+    commodity: {
+      id: 'commodity', name: 'Сырьевая', motif: 'по мотивам России', risk: 2,
+      traits: ['Высокие ставки по вкладам', 'Многолетние полосы застоя', 'Валютные кризисы'],
+      ratePremium: 0.025,
+      regimes: ['growth', 'stagnation', 'recession', 'stagflation', 'fxCrisis'],
+      start: { growth: 0.5, stagnation: 0.5 },
+      duration: { growth: [3, 6], stagnation: [2, 5], recession: [1, 2], stagflation: [2, 4], fxCrisis: [1, 2] },
+      matrix: {
+        growth: { stagnation: 0.35, recession: 0.20, stagflation: 0.10, fxCrisis: 0.35 },
+        stagnation: { growth: 0.40, stagflation: 0.25, fxCrisis: 0.35 },
+        recession: { growth: 0.60, stagnation: 0.40 },
+        stagflation: { growth: 0.20, stagnation: 0.40, fxCrisis: 0.40 },
+        fxCrisis: { growth: 0.20, stagnation: 0.30, stagflation: 0.50 },
+      },
+      overrides: { growth: { infMean: 0.06 }, stagnation: { infMean: 0.04 } },
+    },
+    chronic: {
+      id: 'chronic', name: 'Хроническая инфляция', motif: 'по мотивам Турции и Аргентины', risk: 3,
+      traits: ['Инфляция двузначная почти всегда', 'Бывает гиперинфляция', 'Деньги на вкладе теряют ценность'],
+      ratePremium: 0,
+      regimes: ['growth', 'stagflation', 'fxCrisis', 'hyper', 'recession'],
+      start: { growth: 0.5, stagflation: 0.5 },
+      duration: { growth: [2, 4], stagflation: [3, 6], fxCrisis: [1, 3], hyper: [2, 4], recession: [1, 2] },
+      matrix: {
+        growth: { stagflation: 0.60, fxCrisis: 0.30, recession: 0.10 },
+        stagflation: { growth: 0.35, fxCrisis: 0.45, hyper: 0.20 },
+        fxCrisis: { growth: 0.15, stagflation: 0.50, hyper: 0.35 },
+        hyper: { stagflation: 0.60, recession: 0.40 },
+        recession: { growth: 0.50, stagflation: 0.50 },
+      },
+      overrides: { growth: { infMean: 0.12, infMin: 0.08, infMax: 0.20 } },
+    },
+  };
+
   const LIFESTYLES = [
     { id: 'frugal',  name: 'Экономный',   mult: 0.65, housing: 0.8, happy: -10, desc: 'Готовишь дома, без лишних трат' },
     { id: 'normal',  name: 'Обычный',     mult: 1.0,  housing: 1.0, happy: 0,   desc: 'Кафе по выходным, отпуск раз в год' },
@@ -73,6 +208,18 @@
   // g — API движка (pay, gain, happy, loan, r, rand, money...)
   // p — параметры, зафиксированные в момент выпадения события (init)
   const EVENTS = [
+    {
+      id: 'regimeChange', forced: true, icon: '🌦️', title: 'Экономика меняется',
+      init: (s) => ({ regime: s.macro.regime, prev: s.prevMacro ? s.prevMacro.regime : null }),
+      text: (s, g, p) => {
+        const R = REGIMES[p.regime], P = p.prev && REGIMES[p.prev];
+        return `${P ? `Период «${P.name}» закончился. ` : ''}Экономика вошла в новый режим: **${R.name}**. ${R.desc} Сколько он продлится, не знает никто.`;
+      },
+      choices: () => [
+        { label: 'Понятно', run: (s, g, p) => `Новый режим: «${REGIMES[p.regime].name}». Проверь подушку, долги и то, куда вложены деньги.` },
+      ],
+      lesson: (s, g, p) => REGIMES[p.regime].lesson,
+    },
     {
       id: 'crisis', forced: true, icon: '📉', title: 'Кризис на рынке',
       text: (s, g) => {
@@ -407,8 +554,11 @@
     { id: 'human', term: 'Человеческий капитал', text: 'Твои знания, навыки и здоровье — то, что позволяет зарабатывать. В молодости это главный актив, и вложения в него (обучение, опыт) часто окупаются лучше всего.' },
     { id: 'rule4', term: 'Правило 4%', text: 'Из диверсифицированного капитала можно снимать около 4% в год, и с высокой вероятностью его хватит на всю пенсию. Нужный капитал = годовые расходы × 25.' },
     { id: 'passive', term: 'Пассивный доход', text: 'Доход, для которого не нужно работать: проценты, дивиденды, аренда. Когда пассивный доход покрывает расходы, наступает финансовая независимость.' },
+    { id: 'regime', term: 'Режим экономики', text: 'Многолетняя «погода» в экономике: рост, стагнация, рецессия, стагфляция, валютный кризис или гиперинфляция. Режим держится несколько лет и задаёт инфляцию, ставки, доходность акций и жилья, рост зарплат и риск сокращения. Сколько он продлится, заранее не знает никто.' },
+    { id: 'stagflation', term: 'Стагфляция', text: 'Застой экономики вместе с высокой инфляцией. Цены растут быстро, а зарплаты и ставки по вкладам отстают. Сбережения в деньгах тихо теряют ценность год за годом.' },
+    { id: 'hyper', term: 'Гиперинфляция', text: 'Инфляция в десятки и сотни процентов в год: цены удваиваются быстрее чем за год. Деньги и вклады обесцениваются, а ценность сохраняют реальные активы — жильё и доли в компаниях.' },
     { id: 'happiness', term: 'Счастье (в игре)', text: 'Растёт от комфорта, семьи, своего жилья и спокойствия за деньги. Падает от долгов и стресса. Цель игры — не только капитал, но и хорошая жизнь.' },
   ];
 
-  root.GameData = { CONFIG, LIFESTYLES, EVENTS, GLOSSARY, fmt };
+  root.GameData = { CONFIG, LIFESTYLES, EVENTS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, fmt };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

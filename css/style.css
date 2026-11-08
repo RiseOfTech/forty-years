@@ -156,6 +156,12 @@ input:focus { outline: none; border-color: var(--accent); }
 .neg { color: var(--red); }
 .tag { font-size: 11px; padding: 2px 8px; border-radius: 99px; letter-spacing: .02em; }
 .tag.bad { background: var(--red-soft); color: var(--red); }
+.regime { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; border-left: 4px solid var(--muted); background: #f8f5ee; }
+.regime span { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+.regime b { font-size: 15px; }
+.regime.good { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.regime.neutral { background: var(--amber-soft); border-color: var(--amber); color: #8a5e0b; }
+.regime.bad { background: var(--red-soft); border-color: var(--red); color: var(--red); }
 
 /* ---------- Советник / журнал ---------- */
 .advice, .journal, .notes, .lessons { list-style: none; padding: 0; margin: 0; }
