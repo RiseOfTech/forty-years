@@ -1,0 +1,13 @@
+# Локальный план развития (не публикуется)
+IMPROVEMENTS.md
+
+# macOS
+.DS_Store
+
+# IDE
+.gigaide/
+.idea/
+.vscode/
+
+# Node (на будущее)
+node_modules/

@@ -1,0 +1,580 @@
+/* «Сорок лет» — движок. Состояние и расчёты, без DOM.
+   Работает в браузере (window.Engine) и в Node (module.exports). */
+(function (root) {
+  'use strict';
+  if (!root.GameData && typeof require === 'function') require('./data.js');
+  const D = root.GameData;
+  const C = D.CONFIG;
+  const { money, pct } = D.fmt;
+
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const round = (x) => Math.round(x);
+
+  // ---------- Случайность (детерминированная, mulberry32) ----------
+  function rand(s) {
+    s.rng = (s.rng + 0x6D2B79F5) | 0;
+    let t = s.rng;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  function randn(s) {
+    let u = 0;
+    while (u === 0) u = rand(s);
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rand(s));
+  }
+
+  // ---------- Финансовые формулы ----------
+  function annuity(principal, rate, years) {
+    if (rate === 0) return principal / years;
+    return principal * rate / (1 - Math.pow(1 + rate, -years));
+  }
+
+  // ---------- Новая игра ----------
+  function newGame(seed) {
+    if (seed == null) seed = (Math.random() * 2147483647) | 0;
+    const s = {
+      version: 1, seed, rng: seed,
+      year: 1, age: C.startAge, over: false,
+      cash: C.startCash, deposit: 0, stocks: 0,
+      salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
+      lifestyle: 1, prevLifestyle: 1, lifestyleBoost: 0,
+      home: null, rentMult: 1, loans: [], card: 0, insurance: false, nextLoanId: 1,
+      happiness: 60, priceIndex: 1, houseIndex: 1,
+      macro: null, prevMacro: null, rebound: 0, lastCrisis: -10,
+      cooldowns: { course: 0, job: 0 }, courseBoost: 0,
+      used: [], lastEvent: null, flags: {}, extraIncome: 0,
+      pending: [], params: {},
+      stats: { cardYears: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0 },
+      twin: 0, history: [], log: [], final: null,
+    };
+    s.history.push(snapshot(s));
+    log(s, 'Тебе 22 года. Первая работа, съёмная квартира и 60 тыс ₽ на счёте. Вперёд!', 'info');
+    startYear(s);
+    return s;
+  }
+
+  function log(s, text, type) {
+    s.log.unshift({ age: s.age, text, type: type || 'info' });
+    if (s.log.length > 80) s.log.length = 80;
+  }
+
+  // ---------- Показатели ----------
+  const consumerDebt = (s) => s.card + s.loans.filter((l) => l.kind !== 'mortgage').reduce((a, l) => a + l.balance, 0);
+  const totalDebt = (s) => s.card + s.loans.reduce((a, l) => a + l.balance, 0);
+  const assets = (s) => s.cash + s.deposit + s.stocks + (s.home ? s.home.value : 0);
+  const netWorth = (s) => assets(s) - totalDebt(s);
+  const activeKids = (s) => s.kids.filter((y) => s.year - y < C.kidYears).length;
+  const homePrice = (s) => round(C.apartmentPrice * s.houseIndex / 1000) * 1000;
+
+  function snapshot(s) {
+    return {
+      age: s.age,
+      nw: netWorth(s) / s.priceIndex,
+      debt: totalDebt(s) / s.priceIndex,
+      happiness: s.happiness,
+      twin: s.twin / s.priceIndex,
+    };
+  }
+
+  // Бюджет текущего года (прогноз; тот же расчёт используется в endYear)
+  function budget(s) {
+    const PI = s.priceIndex;
+    const ls = D.LIFESTYLES[s.lifestyle];
+    const salary = s.salary * s.employed;
+    const partner = s.partner ? s.partner.salary * s.partner.employed : 0;
+    const income = salary + partner + s.extraIncome;
+    const living = C.baseLiving * ls.mult * (s.partner ? C.partnerLivingMult : 1) * PI;
+    const kids = activeKids(s) * C.kidCost * PI;
+    const housing = s.home ? s.home.value * C.homeMaintenance : C.rent * ls.housing * s.rentMult * PI;
+    const car = s.car ? C.carUpkeep * PI : 0;
+    const insurance = s.insurance ? C.insuranceCost * PI : 0;
+    const loans = s.loans.reduce((a, l) => a + Math.min(l.payment, l.balance * (1 + l.rate)), 0);
+    const expenses = living + kids + housing + car + insurance;
+    const r = { salary, partner, extra: s.extraIncome, income, living, kids, housing, car, insurance, loans, expenses };
+    Object.keys(r).forEach((k) => (r[k] = round(r[k])));
+    r.balance = r.income - r.expenses - r.loans;
+    return r;
+  }
+  const pensionOf = (s, salary) => Math.min(C.pensionRate * salary, C.pensionCap * s.priceIndex);
+  const pension = (s) => pensionOf(s, s.salary) + (s.partner ? pensionOf(s, s.partner.salary) : 0);
+  const monthSpend = (s) => { const b = budget(s); return (b.expenses + b.loans) / 12; };
+
+  // ---------- Деньги ----------
+  // Списать сумму: сначала наличные, потом вклад, остаток — на кредитку. Возвращает сумму на кредитке.
+  function pay(s, amount) {
+    let rest = round(amount);
+    const fc = Math.min(s.cash, rest); s.cash -= fc; rest -= fc;
+    if (rest > 0) {
+      const fd = Math.min(s.deposit, rest); s.deposit -= fd; rest -= fd;
+      if (fd > 0) log(s, `Не хватило наличных — снято со вклада ${money(fd)}.`, 'warn');
+    }
+    if (rest > 0) {
+      s.card += rest;
+      s.stats.maxCard = Math.max(s.stats.maxCard, s.card / s.priceIndex);
+      log(s, `Денег не хватило — ${money(rest)} ушло в долг по кредитке!`, 'bad');
+    }
+    return rest;
+  }
+
+  function addLoan(s, name, amount, rate, years, kind) {
+    const l = { id: s.nextLoanId++, name, kind, balance: round(amount), rate, years, payment: round(annuity(amount, rate, years)) };
+    s.loans.push(l);
+    log(s, `Оформлен кредит «${name}»: ${money(amount)} под ${pct(rate)} на ${years} лет.`, 'warn');
+    return l;
+  }
+
+  function marry(s) {
+    s.partner = { salary: round(s.salary * C.partnerSalaryMult), employed: 1 };
+  }
+
+  function buyHome(s, down, rate) {
+    const price = homePrice(s);
+    down = Math.min(round(down), s.cash, price);
+    if (down < price * C.minDown - 1) return fail(`Нужен первый взнос минимум ${money(price * C.minDown)} наличными.`);
+    s.cash -= down;
+    s.home = { value: price, bought: price, age: s.age };
+    const loanAmount = price - down;
+    if (loanAmount > 0) {
+      const r = rate != null ? rate : s.macro.keyRate + C.mortgageSpread;
+      addLoan(s, 'Ипотека', loanAmount, r, C.mortgageYears, 'mortgage');
+    }
+    log(s, `Куплена квартира за ${money(price)}.`, 'good');
+    return ok(`Квартира куплена за ${money(price)}!`);
+  }
+
+  // API для событий
+  function api(s) {
+    return {
+      C, D,
+      r: (x) => round(x * s.priceIndex / 1000) * 1000,
+      rand: () => rand(s),
+      pay: (x) => pay(s, x),
+      gain: (x) => { s.cash += round(x); },
+      happy: (d) => { s.happiness = clamp(s.happiness + d, 0, 100); },
+      loan: (name, amount, rate, years, kind) => addLoan(s, name, amount, rate, years, kind || 'consumer'),
+      buyHome: (down, rate) => buyHome(s, down, rate),
+      marry: () => marry(s),
+      annuity,
+      monthSpend: () => monthSpend(s),
+      pension: () => pension(s),
+      tooDeep: () => consumerDebt(s) > 3 * Math.max(budget(s).income, C.startSalary * s.priceIndex),
+      money,
+    };
+  }
+
+  // ---------- Экономика года ----------
+  function genMacro(s) {
+    const M = C.macro;
+    const prev = s.macro;
+    s.prevMacro = prev;
+    const prevInf = prev ? prev.inflation * 100 : M.baseInflation;
+    const crisis = s.year >= 3 && s.year - s.lastCrisis >= 5 && rand(s) < M.crisisChance;
+    let inf = prevInf * 0.5 + M.baseInflation * 0.5 + randn(s) * 1.8;
+    if (crisis) inf += 3 + rand(s) * 5;
+    inf = clamp(inf, 1.5, 25) / 100;
+    const keyRate = clamp(inf + 0.02 + randn(s) * 0.01, 0.03, 0.3);
+    const depositRate = Math.max(0.01, keyRate - 0.015);
+    let shock = 0, ret;
+    if (crisis) {
+      shock = -(0.25 + rand(s) * 0.2);
+      ret = inf + randn(s) * 0.08;
+      s.rebound = 2;
+      s.lastCrisis = s.year;
+    } else {
+      ret = inf + M.realStock + randn(s) * M.stockVol + (s.rebound > 0 ? 0.07 : 0);
+      if (s.rebound > 0) s.rebound--;
+    }
+    ret = Math.max(ret, -0.5);
+    const houseGrowth = crisis ? -0.05 + randn(s) * 0.03 : inf + M.realHouse + randn(s) * 0.04;
+    s.macro = { inflation: inf, keyRate, depositRate, stockReturn: ret, stockShock: shock, houseGrowth, crisis, stockLoss: 0 };
+    if (crisis) {
+      const loss = round(s.stocks * shock);
+      s.stocks += loss;
+      s.macro.stockLoss = loss;
+      log(s, `Кризис! Акции упали на ${pct(-shock, 0)}.`, 'bad');
+    }
+  }
+
+  function rollEvents(s) {
+    s.pending = [];
+    s.params = {};
+    if (s.year === 1) return;
+    if (s.card > Math.max(budget(s).income, C.startSalary * s.priceIndex)) s.pending.push('debtCrisis');
+    if (s.macro.crisis) s.pending.push('crisis');
+    const layoffChance = s.macro.crisis ? 0.25 : 0.03;
+    if (s.employed >= 1 && rand(s) < layoffChance) s.pending.push('layoff');
+    if (rand(s) < C.eventChance) {
+      const g = api(s);
+      const pool = D.EVENTS.filter((e) => !e.forced && e.id !== s.lastEvent &&
+        !(e.once && s.used.includes(e.id)) && (!e.cond || e.cond(s, g)));
+      const total = pool.reduce((a, e) => a + (e.weight || 1), 0);
+      let x = rand(s) * total;
+      for (const e of pool) {
+        x -= e.weight || 1;
+        if (x <= 0) { s.pending.push(e.id); s.lastEvent = e.id; break; }
+      }
+    }
+    // параметры событий фиксируются сразу, чтобы текст и выбор совпадали
+    const g = api(s);
+    s.pending.forEach((id) => {
+      const e = eventById(id);
+      s.params[id] = e.init ? e.init(s, g) : {};
+    });
+  }
+
+  function startYear(s) {
+    s.extraIncome = 0;
+    genMacro(s);
+    rollEvents(s);
+  }
+
+  // ---------- События ----------
+  const eventById = (id) => D.EVENTS.find((e) => e.id === id);
+
+  function currentEvent(s) {
+    if (!s.pending.length) return null;
+    const e = eventById(s.pending[0]);
+    const g = api(s), p = s.params[e.id] || {};
+    const choices = (typeof e.choices === 'function' ? e.choices(s, g, p) : e.choices).map((c) => ({
+      label: typeof c.label === 'function' ? c.label(s, g, p) : c.label,
+      note: c.note || '',
+      disabled: !!c.disabled,
+    }));
+    return { id: e.id, icon: e.icon || '•', title: e.title, text: e.text(s, g, p), choices };
+  }
+
+  function resolveEvent(s, index) {
+    if (!s.pending.length) return null;
+    const e = eventById(s.pending[0]);
+    const g = api(s), p = s.params[e.id] || {};
+    const list = typeof e.choices === 'function' ? e.choices(s, g, p) : e.choices;
+    const c = list[index];
+    if (!c || c.disabled) return null;
+    const cardBefore = s.card;
+    let result = c.run(s, g, p) || '';
+    const toCard = s.card - cardBefore;
+    if (toCard > 0 && !/кредитк/.test(result)) result += ` Денег не хватило — ${money(toCard)} ушло в долг по кредитке.`;
+    if (!s.used.includes(e.id)) s.used.push(e.id);
+    s.pending.shift();
+    log(s, `${e.title}: ${c.label.replace(/\s*\(.*\)$/, '')}.`, 'event');
+    return { title: e.title, icon: e.icon, result, lesson: e.lesson };
+  }
+
+  // ---------- Действия игрока ----------
+  function ok(msg) { return { ok: true, msg }; }
+  function fail(msg) { return { ok: false, msg }; }
+
+  const maxConsumerLoan = (s) => {
+    const b = budget(s);
+    return Math.max(0, round((b.income - (consumerDebt(s) - s.card)) / 10000) * 10000);
+  };
+
+  const ACTIONS = {
+    lifestyle(s, i) {
+      if (!D.LIFESTYLES[i]) return fail('Нет такого уровня');
+      s.lifestyle = i;
+      return ok(`Уровень жизни: ${D.LIFESTYLES[i].name}`);
+    },
+    deposit(s, a) {
+      a = Math.min(round(a), s.cash);
+      if (!(a > 0)) return fail('Нет свободных наличных');
+      s.cash -= a; s.deposit += a;
+      return ok(`На вклад: ${money(a)}`);
+    },
+    withdraw(s, a) {
+      a = Math.min(round(a), s.deposit);
+      if (!(a > 0)) return fail('На вкладе пусто');
+      s.deposit -= a; s.cash += a;
+      return ok(`Снято со вклада: ${money(a)}`);
+    },
+    buyStocks(s, a) {
+      a = Math.min(round(a), s.cash);
+      if (!(a > 0)) return fail('Нет свободных наличных');
+      s.cash -= a; s.stocks += a;
+      return ok(`Куплено акций: ${money(a)}`);
+    },
+    sellStocks(s, a) {
+      a = Math.min(round(a), s.stocks);
+      if (!(a > 0)) return fail('Акций нет');
+      s.stocks -= a; s.cash += a;
+      if (s.macro.crisis) s.stats.panicSold++;
+      return ok(`Продано акций: ${money(a)}`);
+    },
+    payCard(s, a) {
+      a = Math.min(round(a), s.cash, s.card);
+      if (!(a > 0)) return fail(s.card <= 0 ? 'Долга по кредитке нет' : 'Нет наличных');
+      s.cash -= a; s.card -= a;
+      if (s.card < 1) { s.card = 0; log(s, 'Кредитка погашена полностью!', 'good'); }
+      return ok(`Погашено по кредитке: ${money(a)}`);
+    },
+    prepay(s, id, a) {
+      const l = s.loans.find((x) => x.id === id);
+      if (!l) return fail('Кредит не найден');
+      a = Math.min(round(a), s.cash, l.balance);
+      if (!(a > 0)) return fail('Нет наличных');
+      s.cash -= a; l.balance -= a;
+      if (l.balance < 1) {
+        s.loans = s.loans.filter((x) => x !== l);
+        log(s, `Кредит «${l.name}» закрыт досрочно!`, 'good');
+      }
+      return ok(`Досрочно погашено: ${money(a)}`);
+    },
+    takeLoan(s, a) {
+      const max = maxConsumerLoan(s);
+      if (s.flags.bankruptYear && s.year - s.flags.bankruptYear < 5) return fail('После банкротства банки 5 лет не дают кредиты');
+      a = Math.min(round(a), max);
+      if (!(a >= 10000)) return fail('Банк отказал: слишком большая долговая нагрузка или сумма меньше 10 тыс ₽');
+      addLoan(s, 'Потребкредит', a, s.macro.keyRate + C.consumerSpread, C.consumerYears, 'consumer');
+      s.cash += a;
+      return ok(`Получено в кредит: ${money(a)}`);
+    },
+    buyHome(s, down) {
+      if (s.home) return fail('Квартира уже есть');
+      return buyHome(s, down);
+    },
+    sellHome(s) {
+      if (!s.home) return fail('Квартиры нет');
+      const proceeds = round(s.home.value * (1 - C.sellCost));
+      const mortgage = s.loans.filter((l) => l.kind === 'mortgage').reduce((a, l) => a + l.balance, 0);
+      s.loans = s.loans.filter((l) => l.kind !== 'mortgage');
+      s.home = null;
+      s.cash += proceeds;
+      pay(s, mortgage);
+      log(s, `Квартира продана за ${money(proceeds)}, ипотека ${money(mortgage)} погашена.`, 'warn');
+      return ok(`Квартира продана. На руки: ${money(proceeds - mortgage)}`);
+    },
+    course(s) {
+      if (s.cooldowns.course > 0) return fail(`Следующее обучение через ${s.cooldowns.course} г.`);
+      const cost = round(C.courseCost * s.priceIndex / 1000) * 1000;
+      pay(s, cost);
+      s.courseBoost = C.courseBoost;
+      s.cooldowns.course = C.courseCooldown;
+      s.happiness = clamp(s.happiness - 2, 0, 100);
+      log(s, `Записался на обучение за ${money(cost)}.`, 'info');
+      return ok(`Обучение оплачено (${money(cost)}). Прибавка — в конце года.`);
+    },
+    jobHunt(s) {
+      if (s.cooldowns.job > 0) return fail(`Снова искать работу можно через ${s.cooldowns.job} г.`);
+      if (s.employed < 1) return fail('Сначала нужно закрепиться на текущем месте');
+      s.cooldowns.job = C.jobCooldown;
+      if (rand(s) < C.jobChance) {
+        const k = (s.age < 45 ? 0.08 : 0.04) + rand(s) * 0.12;
+        s.salary = round(s.salary * (1 + k));
+        s.happiness = clamp(s.happiness + 3, 0, 100);
+        log(s, `Новая работа: зарплата +${pct(k, 0)}.`, 'good');
+        return ok(`Успех! Новая работа, зарплата +${pct(k, 0)}.`);
+      }
+      s.happiness = clamp(s.happiness - 2, 0, 100);
+      log(s, 'Поиск работы ничего не дал.', 'info');
+      return fail('Собеседования не принесли лучшего предложения. Попробуй позже.');
+    },
+    insurance(s) {
+      s.insurance = !s.insurance;
+      return ok(s.insurance ? 'ДМС оформлен' : 'ДМС отключён');
+    },
+  };
+
+  function act(s, name, ...args) {
+    if (s.over) return fail('Игра окончена');
+    if (s.pending.length) return fail('Сначала реши событие');
+    const fn = ACTIONS[name];
+    if (!fn) return fail('Неизвестное действие');
+    return fn(s, ...args);
+  }
+
+  // ---------- Счастье ----------
+  function happinessTarget(s, b) {
+    let t = 50 + D.LIFESTYLES[s.lifestyle].happy + s.lifestyleBoost;
+    if (s.home) t += 6;
+    if (s.partner) t += 6;
+    t += Math.min(12, activeKids(s) * 4 + (s.kids.length - activeKids(s)) * 2);
+    const liquid = s.cash + s.deposit;
+    const yearSpend = b.expenses + b.loans;
+    if (liquid >= yearSpend / 2) t += 6;
+    else if (liquid < yearSpend / 12) t -= 4;
+    const ratio = consumerDebt(s) / Math.max(1, b.income);
+    t -= Math.min(25, ratio * 25);
+    if (s.card > 0) t -= 5;
+    if (s.employed < 1) t -= 6;
+    return t;
+  }
+
+  // ---------- Прожить год ----------
+  function endYear(s) {
+    if (s.over || s.pending.length) return null;
+    const m = s.macro;
+    const b = budget(s);
+    const nw0 = netWorth(s) / s.priceIndex;
+    const rep = { age: s.age, year: s.year, budget: b, macro: Object.assign({}, m), notes: [] };
+
+    // кредиты
+    let loanInterest = 0;
+    s.loans.forEach((l) => {
+      const int = l.balance * l.rate;
+      const p = Math.min(l.payment, l.balance + int);
+      l.balance = round(l.balance + int - p);
+      loanInterest += int;
+    });
+    s.loans = s.loans.filter((l) => {
+      if (l.balance < 1) { rep.notes.push(`Кредит «${l.name}» полностью выплачен! 🎉`); log(s, `Кредит «${l.name}» выплачен.`, 'good'); return false; }
+      return true;
+    });
+
+    // кредитка
+    const cardRate = m.keyRate + C.cardSpread;
+    const cardInt = round(s.card * cardRate);
+    if (s.card > 0) { s.stats.cardYears++; rep.notes.push(`Проценты по кредитке: ${money(cardInt)} (${pct(cardRate)} годовых).`); }
+    s.card += cardInt;
+
+    // доходы и расходы
+    s.cash += b.income - b.expenses - b.loans;
+    rep.shortfall = 0;
+    if (s.cash < 0) {
+      const short = -s.cash; s.cash = 0;
+      rep.shortfall = short;
+      rep.toCard = pay(s, short);
+      rep.notes.push(rep.toCard > 0
+        ? `Расходы превысили доходы на ${money(short)}. ${money(rep.toCard)} ушло в долг по кредитке.`
+        : `Расходы превысили доходы на ${money(short)} — пришлось взять со вклада.`);
+    }
+
+    // инвестиции
+    const depInt = round(s.deposit * m.depositRate);
+    s.deposit += depInt;
+    const stockGain = round(s.stocks * m.stockReturn);
+    s.stocks += stockGain;
+    let homeGain = 0;
+    if (s.home) { homeGain = round(s.home.value * m.houseGrowth); s.home.value += homeGain; }
+    s.houseIndex *= 1 + m.houseGrowth;
+    rep.depInt = depInt; rep.stockGain = stockGain; rep.homeGain = homeGain;
+    rep.loanInterest = round(loanInterest); rep.cardInt = cardInt;
+    s.stats.interestPaid += (loanInterest + cardInt) / s.priceIndex;
+    s.stats.interestEarned += depInt / s.priceIndex;
+    s.stats.investGain += stockGain / s.priceIndex;
+
+    // двойник: откладывает 15% дохода в индекс
+    s.twin = s.twin * (1 + m.stockShock) * (1 + m.stockReturn) + C.twinRate * b.income;
+
+    // цены
+    s.priceIndex *= 1 + m.inflation;
+
+    // зарплата
+    const career = s.age < 30 ? 0.05 : s.age < 40 ? 0.03 : s.age < 50 ? 0.015 : 0;
+    let growth = m.inflation * 0.9 + career + randn(s) * 0.02 - (m.crisis ? 0.03 : 0);
+    if (s.courseBoost) {
+      if (rand(s) < C.courseChance) { growth += s.courseBoost; rep.notes.push('Обучение окупилось: зарплата выросла сильнее обычного.'); }
+      else rep.notes.push('Обучение в этот раз не дало прибавки. Бывает.');
+      s.courseBoost = 0;
+    }
+    const oldSalary = s.salary;
+    s.salary = Math.max(round(C.startSalary * 0.5), round(s.salary * (1 + growth)));
+    rep.salaryChange = s.salary / oldSalary - 1;
+    if (s.partner) s.partner.salary = round(s.partner.salary * (1 + m.inflation * 0.9 + career * 0.8 + randn(s) * 0.02));
+
+    // счастье
+    const diff = s.lifestyle - s.prevLifestyle;
+    s.lifestyleBoost = s.lifestyleBoost * 0.5 + diff * 6;
+    s.prevLifestyle = s.lifestyle;
+    const h0 = s.happiness;
+    s.happiness = clamp(s.happiness * 0.5 + happinessTarget(s, b) * 0.5, 0, 100);
+    s.stats.happinessSum += s.happiness;
+    rep.happiness = s.happiness; rep.happinessChange = s.happiness - h0;
+
+    // итоги
+    rep.netWorthReal = netWorth(s) / s.priceIndex;
+    rep.netWorthChange = rep.netWorthReal - nw0;
+    rep.netWorth = netWorth(s);
+    log(s, `Итог года: капитал ${money(rep.netWorth)} (${rep.netWorthChange >= 0 ? '+' : ''}${money(rep.netWorthChange)} в ценах старта).`, rep.netWorthChange >= 0 ? 'good' : 'bad');
+
+    // следующий год
+    s.employed = 1;
+    if (s.partner) s.partner.employed = 1;
+    if (s.cooldowns.course > 0) s.cooldowns.course--;
+    if (s.cooldowns.job > 0) s.cooldowns.job--;
+    s.year++; s.age++;
+    s.history.push(snapshot(s));
+
+    if (s.year > C.years) {
+      s.over = true;
+      s.pending = [];
+      s.final = computeFinal(s);
+    } else {
+      startYear(s);
+    }
+    return rep;
+  }
+
+  // ---------- Финал ----------
+  function computeFinal(s) {
+    const PI = s.priceIndex;
+    const ls = D.LIFESTYLES[s.lifestyle];
+    const living = C.baseLiving * ls.mult * (s.partner ? C.partnerLivingMult : 1) * PI;
+    const housing = s.home ? s.home.value * C.homeMaintenance : C.rent * ls.housing * s.rentMult * PI;
+    const need = living + housing + (s.car ? C.carUpkeep * PI : 0);
+    const liquid = s.cash + s.deposit + s.stocks - totalDebt(s);
+    const pens = pension(s);
+    const passive = C.safeWithdrawal * Math.max(0, liquid);
+    const coverage = (pens + passive) / need;
+    const nw = netWorth(s);
+    const avgHappy = s.stats.happinessSum / C.years;
+
+    const GRADES = [
+      { min: 1.5, title: 'Финансово свободен', icon: '🏝️', text: 'Капитал и пенсия с запасом покрывают твои расходы. Можно жить как хочется.' },
+      { min: 1.0, title: 'Обеспеченная пенсия', icon: '🏡', text: 'Пенсии и дохода с капитала хватает на привычную жизнь.' },
+      { min: 0.7, title: 'Скромная пенсия', icon: '🪴', text: 'На жизнь почти хватает, но придётся немного ужаться.' },
+      { min: 0.4, title: 'Придётся работать дальше', icon: '🧰', text: 'Без работы доход упадёт вдвое. Выйти на пенсию в 62 не получится.' },
+      { min: -Infinity, title: 'Бедная старость', icon: '🥀', text: 'Пенсии и сбережений не хватит на нормальную жизнь.' },
+    ];
+    let grade = GRADES.find((g) => coverage >= g.min);
+    if (nw < 0) grade = { title: 'В долговой яме', icon: '⛓️', text: 'Долгов больше, чем имущества. Пенсия уйдёт на кредиторов.' };
+
+    const lessons = [];
+    lessons.push(`Цены за 40 лет выросли в ${PI.toFixed(1).replace('.', ',')} раза. Стартовые ${money(C.startCash)}, пролежавшие «под матрасом», теперь стоят как ${money(C.startCash / PI)} в ценах твоей молодости.`);
+    const twinReal = s.twin / PI, nwReal = nw / PI;
+    if (twinReal > nwReal) lessons.push(`«Двойник», который каждый год просто откладывал 15% дохода в индексный фонд и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
+    else lessons.push(`Ты обогнал «двойника», который откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
+    if (s.stats.interestPaid > 0) lessons.push(`Ты заплатил банкам процентов на ${money(s.stats.interestPaid)}, а получил с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
+    if (s.stats.cardYears > 0) lessons.push(`${s.stats.cardYears} г. ты жил с долгом по кредитке под 25–30% годовых. Это самый дорогой способ занимать.`);
+    else lessons.push('Ни одного года с долгом по кредитке — отлично!');
+    if (s.stats.bankrupt) lessons.push('Ты прошёл через банкротство. Долги по кредитке растут как снежный ком, если тратить больше, чем зарабатываешь.');
+    if (s.stats.panicSold > 0) lessons.push('Ты продавал акции во время кризиса. Обычно после кризиса рынок восстанавливается, и проданное в панике уже не вернуть.');
+    if (s.stats.scams > 0) lessons.push(`Мошенники и пирамиды обманули тебя ${s.stats.scams} раз(а). Главный признак — обещание высокой доходности и спешка.`);
+    lessons.push(avgHappy >= 65 ? `Среднее счастье ${Math.round(avgHappy)} — жизнь удалась не только в цифрах.` :
+      avgHappy >= 50 ? `Среднее счастье ${Math.round(avgHappy)}. Деньги — инструмент, а не цель: баланс тоже важен.` :
+      `Среднее счастье ${Math.round(avgHappy)} — немало стресса. Долги и отсутствие подушки сильно бьют по спокойствию.`);
+
+    return {
+      grade, coverage, pension: pens, passive, need, netWorth: nw, netWorthReal: nwReal,
+      twin: s.twin, twinReal, avgHappy, priceIndex: PI, lessons,
+      score: round(Math.max(0, nwReal) / 10000 + avgHappy * 10),
+    };
+  }
+
+  // ---------- Советник ----------
+  function advice(s) {
+    const out = [];
+    const b = budget(s);
+    const m = s.macro;
+    const monthly = (b.expenses + b.loans) / 12;
+    const liquid = s.cash + s.deposit;
+    if (s.card > 0) out.push({ type: 'bad', text: `Долг по кредитке ${money(s.card)} под ${pct(m.keyRate + C.cardSpread)}. Погаси его в первую очередь: ни одна инвестиция столько не принесёт.` });
+    if (b.balance < 0) out.push({ type: 'bad', text: `В этом году расходы больше доходов на ${money(-b.balance)}. Разница уйдёт со вклада или в кредитку. Снизь уровень жизни?` });
+    if (liquid < monthly * 3) out.push({ type: 'warn', text: `Подушка безопасности меньше 3 месяцев расходов (${money(monthly * 3)}). Одно сокращение или болезнь, и придётся занимать.` });
+    if (s.cash > monthly * 6 && s.cash > 50000) out.push({ type: 'warn', text: `${money(s.cash)} лежат наличными без процентов. Инфляция ${pct(m.inflation, 0)} съедает их. Положи на вклад (${pct(m.depositRate)}) или в акции.` });
+    const expLoan = s.loans.filter((l) => l.kind !== 'mortgage').sort((a, b2) => b2.rate - a.rate)[0];
+    if (expLoan && s.cash + s.deposit > monthly * 4) out.push({ type: 'warn', text: `Кредит «${expLoan.name}» под ${pct(expLoan.rate)}. Досрочное погашение — это гарантированная «доходность» ${pct(expLoan.rate)}.` });
+    if (s.stocks === 0 && s.age < 50 && s.deposit > monthly * 6) out.push({ type: 'info', text: 'Подушка уже есть. Деньги на 5+ лет можно держать в индексном фонде: в среднем он даёт больше вклада.' });
+    if (s.age >= 50 && s.stocks > (s.stocks + s.deposit) * 0.7 && s.stocks > 0) out.push({ type: 'info', text: 'До пенсии меньше 12 лет, а почти всё в акциях. Кризис прямо перед пенсией будет болезненным — подумай о том, чтобы часть перевести на вклад.' });
+    if (out.length === 0) out.push({ type: 'good', text: 'Финансы в порядке. Продолжай в том же духе!' });
+    return out.slice(0, 3);
+  }
+
+  const Engine = {
+    newGame, budget, advice, act, endYear, currentEvent, resolveEvent,
+    netWorth, totalDebt, consumerDebt, assets, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,
+    CONFIG: C,
+  };
+  root.Engine = Engine;
+  if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
