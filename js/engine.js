@@ -5,7 +5,7 @@
   if (!root.GameData && typeof require === 'function') require('./data.js');
   const D = root.GameData;
   const C = D.CONFIG;
-  const { money, pct } = D.fmt;
+  const { money, pct, yearsWord } = D.fmt;
 
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const round = (x) => Math.round(x);
@@ -31,20 +31,30 @@
   }
 
   // ---------- Новая игра ----------
+  const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
   const countryOf = (s) => D.COUNTRIES[s.country] || D.COUNTRIES.classic;
+  const difficultyById = (id) => D.DIFFICULTIES.find((d) => d.id === id);
+  const levelOf = (s) => (difficultyById(s.difficulty) || D.DIFFICULTIES[0]).level;
+  const levelName = (level) => (D.DIFFICULTIES.find((d) => d.level === level) || {}).name || String(level);
+  // Число ходов партии: от возраста старта до пенсии
+  const gameYears = (s) => s.endAge - s.startAge;
 
+  // opts: { country, start, difficulty }; неизвестное или недоступное — значение по умолчанию
   function newGame(seed, opts) {
     if (seed == null) seed = (Math.random() * 2147483647) | 0;
-    const countryId = opts && D.COUNTRIES[opts.country] ? opts.country : 'classic';
+    opts = opts || {};
+    const countryId = has(D.COUNTRIES, opts.country) ? opts.country : 'classic';
+    const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
+    const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 2, seed, rng: seed, country: countryId, regime: null,
-      year: 1, age: C.startAge, over: false,
+      version: 3, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
       lifestyle: 1, prevLifestyle: 1, lifestyleBoost: 0,
       home: null, rentMult: 1, loans: [], card: 0, insurance: false, nextLoanId: 1,
       happiness: 60, priceIndex: 1, houseIndex: 1,
-      macro: null, prevMacro: null, rebound: 0, lastCrisis: -10,
+      macro: null, prevMacro: null, rebound: 0, reboundBonus: 0, lastCrisis: -10,
       cooldowns: { course: 0, job: 0 }, courseBoost: 0,
       used: [], lastEvent: null, flags: {}, extraIncome: 0,
       pending: [], params: {},
@@ -58,9 +68,16 @@
       const id = pickWeighted(s, K.start);
       s.regime = { id, year: 0, left: regimeDuration(s, K, id) };
     }
+    // стартовый пакет сценария; у «Выпускника» крючков нет, и RNG тратится как в v1
+    if (start.init) start.init(s, api(s));
+    s.startAge = s.age;
+    log(s, start.intro(s), 'info');
     s.history.push(snapshot(s));
-    log(s, 'Тебе 22 года. Первая работа, съёмная квартира и 60 тыс ₽ на счёте. Вперёд!', 'info');
     startYear(s);
+    if (start.finish) {
+      start.finish(s, api(s));
+      s.history[0] = snapshot(s);
+    }
     return s;
   }
 
@@ -164,6 +181,7 @@
       happy: (d) => { s.happiness = clamp(s.happiness + d, 0, 100); },
       loan: (name, amount, rate, years, kind) => addLoan(s, name, amount, rate, years, kind || 'consumer'),
       buyHome: (down, rate) => buyHome(s, down, rate),
+      homePrice: () => homePrice(s),
       marry: () => marry(s),
       annuity,
       monthSpend: () => monthSpend(s),
@@ -464,6 +482,8 @@
     if (s.pending.length) return fail('Сначала реши событие');
     const fn = ACTIONS[name];
     if (!fn) return fail('Неизвестное действие');
+    const need = D.ACTION_LEVELS[name] || 1;
+    if (need > levelOf(s)) return fail(`Откроется на уровне «${levelName(need)}»`);
     return fn(s, ...args);
   }
 
@@ -583,7 +603,7 @@
     s.year++; s.age++;
     s.history.push(snapshot(s));
 
-    if (s.year > C.years) {
+    if (s.age >= s.endAge) {
       s.over = true;
       s.pending = [];
       s.final = computeFinal(s);
@@ -605,7 +625,8 @@
     const passive = C.safeWithdrawal * Math.max(0, liquid);
     const coverage = (pens + passive) / need;
     const nw = netWorth(s);
-    const avgHappy = s.stats.happinessSum / C.years;
+    const years = gameYears(s);
+    const avgHappy = s.stats.happinessSum / years;
 
     const GRADES = [
       { min: 1.5, title: 'Финансово свободен', icon: '🏝️', text: 'Капитал и пенсия с запасом покрывают твои расходы. Можно жить как хочется.' },
@@ -618,7 +639,9 @@
     if (nw < 0) grade = { title: 'В долговой яме', icon: '⛓️', text: 'Долгов больше, чем имущества. Пенсия уйдёт на кредиторов.' };
 
     const lessons = [];
-    lessons.push(`Цены за 40 лет выросли в ${PI.toFixed(1).replace('.', ',')} раза. Стартовые ${money(C.startCash)}, пролежавшие «под матрасом», теперь стоят как ${money(C.startCash / PI)} в ценах твоей молодости.`);
+    const stash = s.start === 'graduate' ? `Стартовые ${money(C.startCash)}, пролежавшие «под матрасом»,`
+      : `${money(C.startCash)}, отложенные «под матрас» в ${s.startAge} ${yearsWord(s.startAge)},`;
+    lessons.push(`Цены за ${years} ${yearsWord(years)} выросли в ${PI.toFixed(1).replace('.', ',')} раза. ${stash} теперь стоят как ${money(C.startCash / PI)} в ценах твоей молодости.`);
     const twinReal = s.twin / PI, nwReal = nw / PI;
     if (twinReal > nwReal) lessons.push(`«Двойник», который каждый год просто откладывал 15% дохода в индексный фонд и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
     else lessons.push(`Ты обогнал «двойника», который откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
@@ -641,11 +664,6 @@
     };
   }
 
-  const yearsWord = (n) => {
-    const a = n % 100, b = n % 10;
-    if (a >= 11 && a <= 14) return 'лет';
-    return b === 1 ? 'год' : b >= 2 && b <= 4 ? 'года' : 'лет';
-  };
   const times = (x) => '×' + (x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x.toFixed(2)).replace('.', ',');
 
   // Урок «где ты жил»: страна, годы по режимам, что это значило для вклада и акций
@@ -655,7 +673,7 @@
       .map((id) => `${D.REGIMES[id].name} — ${ys[id]} ${yearsWord(ys[id])}`);
     const bad = D.BAD_REGIMES.reduce((a, id) => a + (ys[id] || 0), 0);
     const dep = s.stats.realDeposit, st = s.stats.realStock;
-    return `Ты прожил жизнь в стране «${K.name}» (${K.motif}): ${parts.join(', ')}. Плохих лет — ${bad} из ${C.years}. ` +
+    return `Ты прожил жизнь в стране «${K.name}» (${K.motif}): ${parts.join(', ')}. Плохих лет — ${bad} из ${gameYears(s)}. ` +
       `За это время рубль на вкладе в реальных деньгах стал ${times(dep)}, а рубль в индексе акций — ${times(st)}. ` +
       (st < 1 && dep < 1 ? 'Здесь и вклад, и акции проиграли инфляции — ценность лучше сохраняли реальные вещи, например своё жильё. '
         : st > dep ? 'Здесь акции обогнали вклад. ' : 'Здесь вклад обогнал акции. ') +
@@ -682,7 +700,7 @@
   }
 
   const Engine = {
-    newGame, budget, advice, act, endYear, currentEvent, resolveEvent,
+    newGame, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent,
     netWorth, totalDebt, consumerDebt, assets, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,
     CONFIG: C,
   };

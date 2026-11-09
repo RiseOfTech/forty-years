@@ -1,16 +1,17 @@
 /* Баланс «Сорока лет».
-   node tools/balance-sim.js [--country <id|all>] [--runs <n>] [--seed <n>]
+   node tools/balance-sim.js [--country <id|all>] [--start <id|all>] [--runs <n>] [--seed <n>]
    node tools/balance-sim.js --legacy   — регрессия v1 в стране «Обычная» */
 'use strict';
 const E = require('../js/engine.js');
 
 // ---------- Параметры ----------
 function parseArgs(argv) {
-  const o = { country: 'all', runs: 200, seed: 1000, legacy: false };
+  const o = { country: 'all', start: 'all', runs: 200, seed: 1000, legacy: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--legacy') o.legacy = true;
     else if (a === '--country') o.country = argv[++i];
+    else if (a === '--start') o.start = argv[++i];
     else if (a === '--runs') o.runs = parseInt(argv[++i], 10);
     else if (a === '--seed') o.seed = parseInt(argv[++i], 10);
     else { console.error('Неизвестный параметр: ' + a); process.exit(2); }
@@ -117,14 +118,50 @@ function legacyMain() {
   process.exit(fails ? 1 : 0);
 }
 
-// ---------- Обычный прогон: боты × страны ----------
+// ---------- Обычный прогон: страны × сценарии × боты ----------
 const D = globalThis.GameData;
 const COUNTRY_IDS = Object.keys(D.COUNTRIES);
+const START_IDS = Object.keys(D.STARTS);
 const BAD = new Set(D.BAD_REGIMES);
 // Целевые коридоры критерия 5 (доля плохих лет, средняя плохая полоса в годах), допуск ±30%
 const TARGETS = { stable: { bad: 0.08, streak: 1.2 }, commodity: { bad: 0.35, streak: 3.5 }, chronic: { bad: 0.80, streak: 10 } };
 const TOL = 0.3;
 const MIN_CHRONIC_COVERAGE = 0.7;
+const MIN_START_COVERAGE = 0.5;   // критерий 6: сценарий проходим
+
+// Проверка данных стран с режимами. Возвращает список ошибок «страна, строка: что не так».
+function validateCountries() {
+  const errs = [];
+  const EPS = 1e-9;
+  const sum = (row) => Object.values(row).reduce((a, x) => a + x, 0);
+  for (const [cid, K] of Object.entries(D.COUNTRIES)) {
+    if (K.classic) continue;
+    const own = new Set(K.regimes || []);
+    const known = (rid, where) => {
+      if (!D.REGIMES[rid]) errs.push(`${cid}, ${where}: режима «${rid}» нет в данных`);
+      else if (!own.has(rid)) errs.push(`${cid}, ${where}: режим «${rid}» не входит в набор режимов страны`);
+    };
+    if (!own.size) errs.push(`${cid}: пустой набор режимов`);
+    for (const rid of own) {
+      if (!D.REGIMES[rid]) errs.push(`${cid}, regimes: режима «${rid}» нет в данных`);
+      if (!K.matrix || !K.matrix[rid]) errs.push(`${cid}, matrix: нет строки ${rid}`);
+      if (!K.duration || !K.duration[rid]) errs.push(`${cid}, duration: нет длительности ${rid}`);
+    }
+    const st = K.start || {};
+    Object.keys(st).forEach((rid) => known(rid, 'start'));
+    if (Math.abs(sum(st) - 1) > EPS) errs.push(`${cid}, start: сумма ${sum(st)} вместо 1`);
+    for (const [rid, row] of Object.entries(K.matrix || {})) {
+      known(rid, 'matrix');
+      for (const to of Object.keys(row)) {
+        if (to === rid) errs.push(`${cid}, ${rid}: переход режима в себя`);
+        else known(to, `строка ${rid}`);
+      }
+      if (Math.abs(sum(row) - 1) > EPS) errs.push(`${cid}, ${rid}: сумма строки ${sum(row)} вместо 1`);
+    }
+    Object.keys(K.duration || {}).forEach((rid) => known(rid, 'duration'));
+  }
+  return errs;
+}
 
 // Проверка целостности после каждого года
 function integrity(s) {
@@ -150,7 +187,7 @@ function pickSafe(ev, prefer) {
 // Расписание по возрасту, а не по исходу: в год сокращения поиск невозможен и пропускается, а не сдвигается,
 // чтобы у всех ботов был один и тот же план карьеры.
 function career(s, ctx) {
-  const y = s.age - E.CONFIG.startAge;
+  const y = s.age - s.startAge;
   if (y % E.CONFIG.courseCooldown === 0 && s.age < 45) { ctx.courses++; E.act(s, 'course'); }
   if (y % E.CONFIG.jobCooldown === 0 && s.age < 50) { ctx.jobs++; if (s.employed >= 1) E.act(s, 'jobHunt'); }
 }
@@ -223,25 +260,26 @@ const BOTS = {
   },
 };
 
-function playGame(botName, country, seed) {
+function playGame(botName, country, start, seed) {
   const bot = BOTS[botName];
-  const s = E.newGame(seed, { country });
+  const s = E.newGame(seed, { country, start, difficulty: 'novice' });
   const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [] };
+  const where = `${botName}/${country}/${start}/сид ${seed}`;
   while (!s.over) {
     ctx.regimes.push(s.macro.regime);
     let guard = 0;
     while (s.pending.length) {
-      if (guard++ > 10) throw new Error(`${botName}/${country}/сид ${seed}/возраст ${s.age}: зациклились события`);
+      if (guard++ > 10) throw new Error(`${where}/возраст ${s.age}: зациклились события`);
       const ev = E.currentEvent(s);
       const idx = bot.event ? bot.event(s, ev) : pickSafe(ev, bot.prefer);
-      if (!E.resolveEvent(s, idx)) throw new Error(`${botName}/${country}/сид ${seed}/возраст ${s.age}: не удалось решить событие ${ev.id}`);
+      if (!E.resolveEvent(s, idx)) throw new Error(`${where}/возраст ${s.age}: не удалось решить событие ${ev.id}`);
     }
     if (bot.career !== false) career(s, ctx);
     bot.year(s, ctx);
     const age = s.age;
-    if (!E.endYear(s)) throw new Error(`${botName}/${country}/сид ${seed}/возраст ${age}: endYear вернул null`);
+    if (!E.endYear(s)) throw new Error(`${where}/возраст ${age}: endYear вернул null`);
     const b = integrity(s);
-    if (b) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сид ${seed}, возраст ${age}: ${b}`);
+    if (b) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${b}`);
   }
   return { final: s.final, ctx };
 }
@@ -268,11 +306,12 @@ function regimeStats(games) {
   };
 }
 
-function runCountry(country, runs, seed) {
+// Прогон одного сценария в одной стране. Статистика режимов — только по «Выпускнику».
+function runCountry(country, start, runs, seed) {
   const rows = {}; const all = [];
   for (const name of Object.keys(BOTS)) {
     const games = [];
-    for (let i = 0; i < runs; i++) games.push(playGame(name, country, seed + i));
+    for (let i = 0; i < runs; i++) games.push(playGame(name, country, start, seed + i));
     const f = games.map((g) => g.final);
     const grades = {};
     f.forEach((x) => (grades[x.grade.title] = (grades[x.grade.title] || 0) + 1));
@@ -286,12 +325,16 @@ function runCountry(country, runs, seed) {
     all.push(...games);
   }
   const best = Object.keys(rows).sort((a, b) => rows[b].cov - rows[a].cov)[0];
-  return { rows, best, regimes: D.COUNTRIES[country].classic ? null : regimeStats(all) };
+  return { rows, best, runs, regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
 }
 
-function printCountry(id, r) {
+function printCountryHead(id) {
   const K = D.COUNTRIES[id];
   console.log(`\n=== ${K.name}${K.motif ? ' (' + K.motif + ')' : ''} [${id}] ===`);
+}
+
+function printCountry(id, start, r) {
+  console.log(`\n--- ${D.STARTS[start].name} [${start}], партий на бота: ${r.runs} ---`);
   console.log(pad('бот', 10) + lpad('капитал', 11) + lpad('P10', 11) + lpad('покрытие', 10) + lpad('счастье', 9) + '  частое звание');
   for (const [name, x] of Object.entries(r.rows)) {
     console.log(pad(name, 10) + lpad(fmtM(x.nw), 11) + lpad(fmtM(x.p10), 11) + lpad(x.cov.toFixed(2), 10) + lpad(x.happy.toFixed(0), 9) + '  ' + x.grade);
@@ -305,7 +348,9 @@ function printCountry(id, r) {
   }
 }
 
-function criteria(res) {
+// res[страна][сценарий]. Критерии 1–5 — по «Выпускнику», 6 — по остальным сценариям.
+function criteria(all) {
+  const res = Object.fromEntries(COUNTRY_IDS.map((c) => [c, all[c].graduate]));
   const out = [];
   const add = (name, pass, detail) => out.push({ name, pass, detail });
   const regimeIds = COUNTRY_IDS.filter((c) => !D.COUNTRIES[c].classic);
@@ -320,16 +365,35 @@ function criteria(res) {
   const inBand = (v, t) => v >= t * (1 - TOL) && v <= t * (1 + TOL);
   add('5. плохие годы и полосы в коридорах ±30%', regimeIds.every((c) => inBand(res[c].regimes.bad, TARGETS[c].bad) && inBand(res[c].regimes.streak, TARGETS[c].streak)),
     regimeIds.map((c) => `${c}: ${(res[c].regimes.bad * 100).toFixed(0)}% (цель ${TARGETS[c].bad * 100}%), ${res[c].regimes.streak.toFixed(1)} г. (цель ${TARGETS[c].streak})`).join('; '));
+  const cells = [];
+  for (const st of START_IDS.filter((x) => x !== 'graduate')) {
+    for (const c of COUNTRY_IDS) {
+      const r = all[c][st];
+      cells.push({ c, st, best: r.best, cov: r.rows[r.best].cov });
+    }
+  }
+  const bad6 = cells.filter((x) => x.cov < MIN_START_COVERAGE);
+  add(`6. каждый сценарий проходим: покрытие лучшего бота ≥ ${MIN_START_COVERAGE}`, bad6.length === 0,
+    (bad6.length ? 'не проходимы: ' + bad6.map((x) => `${D.COUNTRIES[x.c].name} + ${D.STARTS[x.st].name} (${x.best}: ${x.cov.toFixed(2)})`).join(', ') + '; все: ' : '') +
+    cells.map((x) => `${x.c}/${x.st}: ${x.best} ${x.cov.toFixed(2)}`).join(', '));
   return out;
 }
 
 function main(o) {
+  const errs = validateCountries();
+  if (errs.length) { console.error('Ошибка в данных стран:\n  ' + errs.join('\n  ')); process.exit(2); }
   const ids = o.country === 'all' ? COUNTRY_IDS : [o.country];
   for (const c of ids) if (!D.COUNTRIES[c]) { console.error('Неизвестная страна: ' + c + ' (есть: ' + COUNTRY_IDS.join(', ') + ')'); process.exit(2); }
-  console.log(`Боты: ${Object.keys(BOTS).length}, партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}`);
+  const starts = o.start === 'all' ? START_IDS : [o.start];
+  for (const st of starts) if (!D.STARTS[st]) { console.error('Неизвестный сценарий: ' + st + ' (есть: ' + START_IDS.join(', ') + ')'); process.exit(2); }
+  console.log(`Боты: ${Object.keys(BOTS).length}, партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
   const res = {};
-  for (const c of ids) { res[c] = runCountry(c, o.runs, o.seed); printCountry(c, res[c]); }
-  if (o.country !== 'all') { console.log('\nКритерии баланса проверяются только при прогоне по всем странам.'); return 0; }
+  for (const c of ids) {
+    printCountryHead(c);
+    res[c] = {};
+    for (const st of starts) { res[c][st] = runCountry(c, st, o.runs, o.seed); printCountry(c, st, res[c][st]); }
+  }
+  if (o.country !== 'all' || o.start !== 'all') { console.log('\nКритерии баланса проверяются только при прогоне по всем странам и всем сценариям.'); return 0; }
   console.log('\n=== Критерии баланса ===');
   const cr = criteria(res);
   for (const x of cr) console.log(`${x.pass ? 'PASS' : 'FAIL'}  ${x.name}\n      ${x.detail}`);
@@ -341,11 +405,15 @@ function main(o) {
 // ---------- Точка входа ----------
 if (require.main === module) {
   const opts = parseArgs(process.argv.slice(2));
-  if (opts.legacy) legacyMain();
+  if (opts.legacy) {
+    const errs = validateCountries();
+    if (errs.length) { console.error('Ошибка в данных стран:\n  ' + errs.join('\n  ')); process.exit(2); }
+    legacyMain();
+  }
   else {
     try { process.exitCode = main(opts); }
     catch (e) { console.error('\nОШИБКА: ' + e.message); process.exit(1); }
   }
 }
 
-module.exports = { BOTS, playGame, runCountry, criteria, printCountry };
+module.exports = { BOTS, playGame, runCountry, criteria, printCountry, validateCountries };

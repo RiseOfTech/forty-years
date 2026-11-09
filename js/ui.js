@@ -3,10 +3,11 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v2';
+  const SAVE_KEY = 'forty-years-save-v3';
 
   let S = null;
-  const ui = { amount: '', down: '', loan: '' };
+  // setup — выбор на стартовом экране; setupOpen — стартовый экран открыт поверх партии
+  const ui = { amount: '', down: '', loan: '', setup: null, setupOpen: false };
 
   const $ = (sel) => document.querySelector(sel);
   const app = $('#app'), modal = $('#modal'), modalCard = $('#modal-card'), toastEl = $('#toast');
@@ -23,18 +24,37 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 2 ? s : null;
+      return s && s.version === 3 ? s : null;
     } catch (e) { return null; }
   }
 
-  // Страна новой партии. Временно — из адреса (?country=stable), пока нет экрана выбора.
+  // ---------- Настройка партии ----------
+  const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+  // Предвыбор страны из адреса (?country=chronic); неизвестная страна игнорируется
   function countryParam() {
-    try { return new URLSearchParams(window.location.search).get('country') || undefined; } catch (e) { return undefined; }
+    try {
+      const id = new URLSearchParams(window.location.search).get('country');
+      return id && has(D.COUNTRIES, id) ? id : 'classic';
+    } catch (e) { return 'classic'; }
+  }
+  // Выбор на стартовом экране: из текущей партии, иначе из адреса и значений по умолчанию
+  function initSetup() {
+    ui.setup = S ? { country: S.country, start: S.start, difficulty: S.difficulty }
+      : { country: countryParam(), start: 'graduate', difficulty: 'novice' };
+  }
+  function openSetup() {
+    initSetup();
+    ui.setupOpen = true;
+    closeModal();
+    render();
+    window.scrollTo(0, 0);
   }
   function startNewGame() {
-    S = E.newGame(undefined, { country: countryParam() });
+    S = E.newGame(undefined, ui.setup);
     ui.amount = ui.down = ui.loan = '';
+    ui.setupOpen = false;
     save(); render();
+    window.scrollTo(0, 0);
   }
 
   // ---------- Тост ----------
@@ -59,26 +79,63 @@
   function closeModal() { modal.classList.add('hidden'); modalCard.innerHTML = ''; }
 
   // ---------- Стартовый экран ----------
+  // Партия, которую можно продолжить: текущая в памяти или сохранённая
+  function continuable() {
+    const s = S || load();
+    return s && !s.over ? s : null;
+  }
+
+  // Порядок карточек стран: страны с режимами, затем «Обычная» 4-й карточкой
+  const countryOrder = () => Object.keys(D.COUNTRIES).sort((a, b) => !!D.COUNTRIES[a].classic - !!D.COUNTRIES[b].classic);
+  const ageText = (ages) => ages[0] === ages[1] ? `${ages[0]} ${D.fmt.yearsWord(ages[0])}` : `${ages[0]}–${ages[1]} ${D.fmt.yearsWord(ages[1])}`;
+  const riskDots = (r) => '●'.repeat(r) + '○'.repeat(Math.max(0, 3 - r));
+
+  function pickCard(group, id, active, body, disabled) {
+    return `<button class="pick ${active ? 'active' : ''}" data-act="pick" data-group="${group}" data-id="${id}" ${disabled ? 'disabled' : ''} aria-pressed="${active}">${body}</button>`;
+  }
+
   function renderStart() {
-    const saved = load();
-    const canContinue = saved && !saved.over;
+    if (!ui.setup) initSetup();
+    const set = ui.setup;
+    const cont = continuable();
+    const countries = countryOrder().map((id) => {
+      const K = D.COUNTRIES[id];
+      return pickCard('country', id, set.country === id, `
+        <b>${esc(K.name)}</b>
+        ${K.motif ? `<small>${esc(K.motif)}</small>` : ''}
+        <ul>${K.traits.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+        <span class="risk" title="Риск">риск <i>${riskDots(K.risk)}</i></span>`);
+    }).join('');
+    const starts = Object.values(D.STARTS).map((st) => pickCard('start', st.id, set.start === st.id, `
+        <b>${esc(st.name)}</b>
+        <span class="pick-age">${ageText(st.ages)}</span>
+        <ul>${st.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
+        <small class="pick-lesson">${esc(st.lesson)}</small>`)).join('');
+    const levels = D.DIFFICULTIES.map((d) => pickCard('difficulty', d.id, set.difficulty === d.id, `
+        <b>${esc(d.name)}${d.available ? '' : ' <span class="soon">скоро</span>'}</b>
+        <small>${esc(d.desc)}</small>`, !d.available)).join('');
     app.innerHTML = `
       <div class="start">
         <div class="start-card">
-          <div class="start-badge">22 → 62</div>
+          <div class="start-badge">→ 62</div>
           <h1>Сорок лет</h1>
           <p class="lead">Игра о личных финансах. Проживи целую жизнь за 20 минут и узнай, хватит ли тебе денег на старость.</p>
           <ul class="rules">
-            <li><b>Один ход — один год.</b> Тебе 22, есть первая работа, съёмная квартира и 60 тыс ₽.</li>
-            <li><b>Каждый год ты решаешь:</b> как жить, сколько откладывать, куда вкладывать, брать ли кредиты и ипотеку.</li>
+            <li><b>Один ход — один год.</b> Каждый год ты решаешь, как жить, сколько откладывать, куда вкладывать, брать ли кредиты и ипотеку.</li>
             <li><b>Жизнь подкидывает события:</b> свадьбы, кризисы, болезни, мошенников, премии.</li>
             <li><b>Цель:</b> к 62 годам выйти на пенсию, на которую можно жить, и не забыть быть счастливым.</li>
           </ul>
+          ${cont ? `<div class="start-actions"><button class="btn btn-primary" data-act="continue">Продолжить (тебе ${cont.age})</button></div>` : ''}
+          <h2 class="pick-h">Страна</h2>
+          <div class="pick-grid">${countries}</div>
+          <h2 class="pick-h">Старт жизни</h2>
+          <div class="pick-grid">${starts}</div>
+          <h2 class="pick-h">Сложность</h2>
+          <div class="pick-grid">${levels}</div>
           <div class="start-actions">
-            ${canContinue ? `<button class="btn btn-primary" data-act="continue">Продолжить (тебе ${saved.age})</button>` : ''}
-            <button class="btn ${canContinue ? '' : 'btn-primary'}" data-act="newGame">Начать новую жизнь</button>
+            <button class="btn ${cont ? '' : 'btn-primary'}" data-act="newGame">Начать новую жизнь</button>
           </div>
-          <p class="hint">Цифры и события вымышленные, но законы экономики настоящие.</p>
+          <p class="hint">Страны, цифры и события вымышленные, но законы экономики настоящие.</p>
         </div>
       </div>`;
   }
@@ -276,11 +333,12 @@
   }
 
   function renderGame() {
-    const progress = ((S.year - 1) / C.years) * 100;
+    const years = E.gameYears(S);
+    const progress = ((S.year - 1) / years) * 100;
     app.innerHTML = `
       <header class="top">
         <div class="brand">Сорок лет</div>
-        <div class="age"><b>${S.age}</b> лет <span>· год ${S.year} из ${C.years}</span></div>
+        <div class="age"><b>${S.age}</b> лет <span>· год ${S.year} из ${years}</span></div>
         <div class="progress"><div style="width:${progress}%"></div></div>
         <div class="top-actions">
           <button class="btn btn-ghost" data-act="glossary">Словарь</button>
@@ -305,7 +363,7 @@
   }
 
   function render() {
-    if (!S) return renderStart();
+    if (!S || ui.setupOpen) return renderStart();
     if (S.over) return renderFinal();
     renderGame();
   }
@@ -332,7 +390,7 @@
     const css = getComputedStyle(document.documentElement);
     const col = (n) => css.getPropertyValue(n).trim();
     const padL = 52, padR = 10, padT = 10, padB = 22;
-    const x0 = C.startAge, x1 = C.startAge + C.years;
+    const x0 = S.startAge, x1 = S.endAge;
     const series = [hist.map((p) => p.nw), hist.map((p) => -p.debt)];
     if (withTwin) series.push(hist.map((p) => p.twin));
     let ymax = Math.max(1, ...series.flat()), ymin = Math.min(0, ...series.flat());
@@ -445,7 +503,7 @@
       <div class="final">
         <div class="card final-head">
           <div class="final-icon">${f.grade.icon}</div>
-          <div class="ev-age">Тебе 62. Пора на пенсию.</div>
+          <div class="ev-age">Тебе ${S.age}. Пора на пенсию.</div>
           <h1>${esc(f.grade.title)}</h1>
           <p>${esc(f.grade.text)}</p>
         </div>
@@ -465,7 +523,7 @@
           <ul class="lessons">${f.lessons.map((l) => `<li>${rich(l)}</li>`).join('')}</ul>
         </div>
         <div class="final-actions">
-          <button class="btn btn-primary btn-big" data-act="newGame">Прожить ещё одну жизнь</button>
+          <button class="btn btn-primary btn-big" data-act="restart">Прожить ещё одну жизнь</button>
           <button class="btn" data-act="glossary">Словарь</button>
         </div>
       </div>`;
@@ -503,13 +561,19 @@
     if (!b || b.disabled) return;
     const act = b.dataset.act, amount = num(ui.amount);
     switch (act) {
-      case 'newGame':
-        if (S && !S.over && !confirm('Начать новую жизнь? Текущая игра будет потеряна.')) return;
-        startNewGame(); break;
-      case 'continue': S = load(); render(); if (S && S.pending.length) showNextEvent(); break;
-      case 'restart':
-        if (!confirm('Начать новую жизнь? Текущая игра будет потеряна.')) return;
-        startNewGame(); break;
+      case 'newGame': startNewGame(); break;
+      case 'continue': {
+        const s = continuable();
+        if (!s) return;
+        S = s; ui.setupOpen = false;
+        render(); window.scrollTo(0, 0);
+        if (S.pending.length) showNextEvent();
+        break;
+      }
+      case 'restart': openSetup(); break;
+      case 'pick':
+        if (has(ui.setup, b.dataset.group)) { ui.setup[b.dataset.group] = b.dataset.id; render(); }
+        break;
       case 'glossary': showGlossary(b.dataset.term); break;
       case 'lifestyle': doAct('lifestyle', +b.dataset.i); break;
       case 'fill': ui.amount = String(Math.floor(S.cash * +b.dataset.frac)); render(); break;
