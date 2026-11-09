@@ -19,12 +19,19 @@
   function pct(x, digits) {
     return (x * 100).toFixed(digits == null ? 1 : digits).replace('.', ',') + '%';
   }
-  const fmt = { money, monthly, pct };
+  // «год», «года», «лет» для числа n
+  function yearsWord(n) {
+    const a = n % 100, b = n % 10;
+    if (a >= 11 && a <= 14) return 'лет';
+    return b === 1 ? 'год' : b >= 2 && b <= 4 ? 'года' : 'лет';
+  }
+  const fmt = { money, monthly, pct, yearsWord };
 
   // ---------- Константы ----------
   const CONFIG = {
-    startAge: 22,
-    years: 40,
+    startAge: 22,                 // возраст старта «Выпускника» (в движке и UI не читается — см. STARTS)
+    years: 40,                    // длина партии «Выпускника» (в движке и UI не читается — см. gameYears)
+    endAge: 62,                   // пенсия при любом старте
     startCash: 60000,
     startSalary: 600000,          // на руки, в год (50 тыс/мес)
     baseLiving: 280000,           // «Обычный» уровень, без жилья
@@ -195,6 +202,78 @@
       overrides: { growth: { infMean: 0.12, infMin: 0.08, infMax: 0.20 } },
     },
   };
+
+  // ---------- Сценарии старта ----------
+  // Сценарий меняет только начальное состояние. ages — [мин, макс] возраст старта; points — пункты карточки;
+  // lesson — что показывает сценарий; intro(s) — первая запись журнала.
+  // init(s, g) — до экономики первого года; finish(s, g) — после genMacro первого года.
+  // g — API движка (rand, homePrice, marry, annuity, C). Суммы — в ценах старта партии.
+  const STARTS = {
+    graduate: {
+      id: 'graduate', name: 'Выпускник', ages: [22, 22],
+      points: ['Первая работа, 50 тыс ₽/мес', 'Съёмная квартира', '60 тыс ₽ на счёте'],
+      lesson: 'Классический старт: всё впереди, главный ресурс — время.',
+      intro: () => 'Тебе 22 года. Первая работа, съёмная квартира и 60 тыс ₽ на счёте. Вперёд!',
+    },
+    late: {
+      id: 'late', name: 'Поздний старт', ages: [35, 35],
+      salary: 900000, cash: 100000, deposit: 200000, kidAge: 3, mortgage: 3000000, mortgageYears: 15,
+      points: ['Квартира 5 млн ₽, ипотека 3 млн на 15 лет', 'Партнёр и ребёнок 3 лет', '300 тыс ₽ сбережений, 75 тыс ₽/мес'],
+      lesson: 'До пенсии 27 лет: у сложного процента меньше времени, а обязательств больше.',
+      init(s, g) {
+        s.age = this.ages[0];
+        s.salary = this.salary; s.cash = this.cash; s.deposit = this.deposit;
+        g.marry();
+        s.kids = [1 - this.kidAge];
+        const price = g.homePrice();
+        s.home = { value: price, bought: price, age: s.age };
+      },
+      // ипотека по ставке первого года; без addLoan, чтобы в журнале не было «Оформлен кредит»
+      finish(s, g) {
+        const rate = s.macro.keyRate + g.C.mortgageSpread;
+        s.loans.push({ id: s.nextLoanId++, name: 'Ипотека', kind: 'mortgage', balance: this.mortgage, rate,
+          years: this.mortgageYears, payment: Math.round(g.annuity(this.mortgage, rate, this.mortgageYears)) });
+      },
+      intro: () => 'Тебе 35 лет. Своя квартира в ипотеке, партнёр, ребёнку 3 года и 300 тыс ₽ сбережений. Половина пути до пенсии впереди.',
+    },
+    heir: {
+      id: 'heir', name: 'Наследник', ages: [22, 25],
+      salary: 480000, cash: 20000,
+      points: ['Квартира 5 млн ₽ без долга', 'Зарплата 40 тыс ₽/мес', '20 тыс ₽ на счёте'],
+      lesson: 'Стартовый капитал — огромная фора: не нужно платить ни аренду, ни ипотеку.',
+      init(s, g) {
+        const [a, b] = this.ages;
+        s.age = a + Math.floor(g.rand() * (b - a + 1));
+        s.salary = this.salary; s.cash = this.cash;
+        const price = g.homePrice();
+        s.home = { value: price, bought: price, age: s.age };
+      },
+      intro: (s) => `Тебе ${s.age} ${yearsWord(s.age)}. От бабушки досталась квартира без долгов, зарплата пока скромная, на счёте 20 тыс ₽. Вперёд!`,
+    },
+    debtor: {
+      id: 'debtor', name: 'Должник', ages: [22, 22],
+      card: 300000,
+      points: ['Первая работа, 50 тыс ₽/мес', 'Съёмная квартира', 'Ноль на счёте и 300 тыс ₽ долга по кредитке'],
+      lesson: 'Дорогой долг на старте: сначала выбраться из ямы, потом копить.',
+      init(s) {
+        s.cash = 0;
+        s.card = this.card;
+        s.stats.maxCard = this.card;
+      },
+      intro: () => 'Тебе 22 года. Первая работа, съёмная квартира, ни рубля на счёте и 300 тыс ₽ долга по кредитке. Пора выбираться!',
+    },
+  };
+
+  // ---------- Уровни сложности ----------
+  // Уровень открывает инструменты, экономику не меняет. available — можно ли выбрать сейчас.
+  const DIFFICULTIES = [
+    { id: 'novice', name: 'Новичок', level: 1, available: true, desc: 'Вклад, индекс акций, кредиты, квартира и карьера — как в первой версии' },
+    { id: 'depositor', name: 'Вкладчик', level: 2, available: false, desc: 'Валюта, фонд ликвидности, облигации и налоги' },
+    { id: 'investor', name: 'Инвестор', level: 3, available: false, desc: 'Зарубежный брокер, отдельные акции, заморозки' },
+    { id: 'expert', name: 'Эксперт', level: 4, available: false, desc: 'Стройка, сдача квартиры в аренду, крипта' },
+  ];
+  // Минимальный уровень действия: { <действие>: <уровень> }. Нет в списке — уровень 1 («Новичок»).
+  const ACTION_LEVELS = {};
 
   const LIFESTYLES = [
     { id: 'frugal',  name: 'Экономный',   mult: 0.65, housing: 0.8, happy: -10, desc: 'Готовишь дома, без лишних трат' },
@@ -560,5 +639,5 @@
     { id: 'happiness', term: 'Счастье (в игре)', text: 'Растёт от комфорта, семьи, своего жилья и спокойствия за деньги. Падает от долгов и стресса. Цель игры — не только капитал, но и хорошая жизнь.' },
   ];
 
-  root.GameData = { CONFIG, LIFESTYLES, EVENTS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, fmt };
+  root.GameData = { CONFIG, LIFESTYLES, EVENTS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, fmt };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
