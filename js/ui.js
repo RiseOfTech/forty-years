@@ -3,11 +3,17 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v6';
+  const SAVE_KEY = 'forty-years-save-v7';
+  // Состояние интерфейса ленты рядом с сохранением: открытое окно события и уведомления года (для журнала)
+  const UI_KEY = 'forty-years-ui-v7';
+  const T = D.TIMELINE_TEXT, MONTHS = D.MONTHS;
 
   let S = null;
-  // setup — выбор на стартовом экране; setupOpen — стартовый экран открыт поверх партии
-  const ui = { amount: '', down: '', loan: '', setup: null, setupOpen: false };
+  // setup — выбор на стартовом экране; setupOpen — стартовый экран открыт поверх партии;
+  // лента: playing — бегунок идёт, openId / openForced — открытое окно события (forced — остановка, закрыть без выбора нельзя),
+  // marks — значки решённых событий года на ленте, notes — уведомления (результат с уроком) для журнала
+  const ui = { amount: '', down: '', loan: '', setup: null, setupOpen: false,
+    playing: false, openId: null, openForced: false, marks: [], notes: [], notice: null };
 
   const $ = (sel) => document.querySelector(sel);
   const app = $('#app'), modal = $('#modal'), modalCard = $('#modal-card'), toastEl = $('#toast');
@@ -20,12 +26,27 @@
   const q = (term) => `<button class="q" data-act="glossary" data-term="${term}" title="Что это?">?</button>`;
 
   // ---------- Сохранение ----------
-  function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) { /* приватный режим */ } }
+  function save() {
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(S));
+      localStorage.setItem(UI_KEY, JSON.stringify({ seed: S.seed, year: S.year, open: ui.openId, forced: ui.openForced, marks: ui.marks, notes: ui.notes }));
+    } catch (e) { /* приватный режим */ }
+  }
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 6 ? s : null;
+      return s && s.version === 7 ? s : null;
     } catch (e) { return null; }
+  }
+  // Состояние ленты к сохранённой партии (та же партия — по сиду)
+  function loadUi(s) {
+    let u = null;
+    try { u = JSON.parse(localStorage.getItem(UI_KEY) || 'null'); } catch (e) { u = null; }
+    const same = u && u.seed === s.seed;
+    ui.notes = same && Array.isArray(u.notes) ? u.notes : [];
+    ui.marks = same && u.year === s.year && Array.isArray(u.marks) ? u.marks : [];
+    ui.openId = same && u.year === s.year && s.pending.includes(u.open) ? u.open : null;
+    ui.openForced = !!(ui.openId && u.forced);
   }
 
   // ---------- Настройка партии ----------
@@ -44,15 +65,18 @@
   }
   function openSetup() {
     initSetup();
+    if (S && S.phase === 'live') { stopLane(); save(); }
     ui.setupOpen = true;
     closeModal();
     render();
     window.scrollTo(0, 0);
   }
   function startNewGame() {
+    stopLane();
     S = E.newGame(undefined, ui.setup);
     ui.amount = ui.down = ui.loan = '';
     ui.setupOpen = false;
+    ui.openId = null; ui.openForced = false; ui.marks = []; ui.notes = [];
     save(); render();
     window.scrollTo(0, 0);
   }
@@ -61,6 +85,7 @@
   let toastTimer = null;
   function toast(res) {
     if (!res || !res.msg) return;
+    ui.notice = null; toastEl.title = '';
     toastEl.textContent = res.msg;
     toastEl.className = 'toast ' + (res.ok ? 'ok' : 'fail');
     clearTimeout(toastTimer);
@@ -69,6 +94,7 @@
 
   // ---------- Модалки ----------
   function openModal(html, wide) {
+    stopCountdown();
     modalCard.innerHTML = html;
     modalCard.classList.toggle('wide', !!wide);
     modal.classList.remove('hidden');
@@ -76,7 +102,7 @@
     const btn = modalCard.querySelector('.btn-primary:not([disabled]), button:not([disabled])');
     if (btn) btn.focus({ preventScroll: true });
   }
-  function closeModal() { modal.classList.add('hidden'); modalCard.innerHTML = ''; }
+  function closeModal() { stopCountdown(); modal.classList.add('hidden'); modalCard.innerHTML = ''; }
 
   // ---------- Стартовый экран ----------
   // Партия, которую можно продолжить: текущая в памяти или сохранённая
@@ -394,13 +420,19 @@
   }
 
   function renderJournal() {
-    const items = S.log.slice(0, 14).map((l) => `<li class="log ${l.type}"><span>${l.age}</span>${esc(l.text)}</li>`).join('');
+    // запись уведомления открывает его результат с уроком
+    const items = S.log.slice(0, 14).map((l) => {
+      const k = ui.notes.findIndex((n) => n.age === l.age && n.text === l.text);
+      const text = k < 0 ? esc(l.text) : `<button class="log-link" data-act="notice" data-k="${k}" title="${esc(T.toastHint)}">${esc(l.text)}</button>`;
+      return `<li class="log ${l.type}"><span>${l.age}</span>${text}</li>`;
+    }).join('');
     return `<div class="card"><h2>Журнал</h2><ul class="journal">${items}</ul></div>`;
   }
 
   function renderGame() {
     const years = E.gameYears(S);
     const progress = ((S.year - 1) / years) * 100;
+    const live = S.phase === 'live';
     app.innerHTML = `
       <header class="top">
         <div class="brand">Сорок лет</div>
@@ -411,16 +443,17 @@
           <button class="btn btn-ghost" data-act="restart">Заново</button>
         </div>
       </header>
-      <main class="grid">
-        <section class="col-left">${renderCapital()}${renderLife()}${renderFamily()}</section>
-        <section class="col-mid">
+      ${live ? `<div id="lane" class="lane">${renderLane()}</div>` : ''}
+      <main class="grid ${live ? 'is-live' : ''}">
+        <section class="col-left" ${live ? 'inert' : ''}>${renderCapital()}${renderLife()}${renderFamily()}</section>
+        <section class="col-mid" ${live ? 'inert' : ''}>
           ${renderBudget()}${renderLifestyle()}${renderMoney()}${renderDecisions()}
-          <button class="btn btn-primary btn-big" data-act="endYear">Прожить год →</button>
+          ${live ? `<div class="sub live-note">${esc(T.busy)}</div>` : `<button class="btn btn-primary btn-big" data-act="liveYear">${esc(T.live)}</button>`}
         </section>
         <section class="col-right">
-          ${renderEconomy()}${renderAdvisor()}
+          <div class="col-wrap" ${live ? 'inert' : ''}>${renderEconomy()}${renderAdvisor()}
           <div class="card"><h2>Капитал по годам <small>в ценах старта</small></h2><canvas id="chart" height="190"></canvas>
-            <div class="legend"><span class="lg nw">капитал</span><span class="lg debt">долги</span></div></div>
+            <div class="legend"><span class="lg nw">капитал</span><span class="lg debt">долги</span></div></div></div>
           ${renderJournal()}
         </section>
       </main>`;
@@ -504,28 +537,170 @@
   }
 
   // ---------- События ----------
+  // Новость года по очереди (фаза 'news'); новостей нет — окно закрывается, остаётся планирование
   function showNextEvent() {
     const ev = E.currentEvent(S);
+    if (!ev || ev.kind !== 'news') { closeModal(); return; }
+    showEvent(ev.id, true);
+  }
+
+  // Окно события. forced — лента остановлена на нём (или это новость): закрыть без выбора нельзя.
+  // Карточку «до срока», открытую раньше срока, можно отложить.
+  function showEvent(id, forced) {
+    const ev = E.currentEvent(S, id);
     if (!ev) { closeModal(); return; }
+    ui.openId = ev.kind === 'news' ? null : ev.id;
+    ui.openForced = !!forced;
+    save();
     const choices = ev.choices.map((c, i) => `
-      <button class="choice" data-modal="choose" data-i="${i}" ${c.disabled ? 'disabled' : ''}>
+      <button class="choice" data-modal="choose" data-id="${ev.id}" data-i="${i}" ${c.disabled ? 'disabled' : ''}>
         <b>${esc(c.label)}</b>${c.note ? `<small>${esc(c.note)}</small>` : ''}
       </button>`).join('');
+    const when = ev.kind === 'news' ? `Тебе ${S.age}` : `${MONTHS[S.cursor].name} · тебе ${S.age}`;
+    const due = ev.kind === 'due' ? `<div class="ev-due">${esc(T.answerBy(ev.deadline))}</div>` : '';
+    const timer = ev.kind === 'scam' ? `<div class="ev-timer" id="countdown">${esc(T.countdown(D.SCAM_SECONDS))}</div>` : '';
+    const later = ev.kind === 'due' && !forced ? `<button class="btn btn-big" data-modal="later">${esc(T.later)}</button>` : '';
     openModal(`
       <div class="ev-icon">${ev.icon}</div>
-      <div class="ev-age">Тебе ${S.age}</div>
+      <div class="ev-age">${when}</div>
       <h2>${esc(ev.title)}</h2>
+      ${due}${timer}
       <p>${rich(ev.text)}</p>
-      <div class="choices">${choices}</div>`);
+      <div class="choices">${choices}</div>
+      ${later}`);
+    if (ev.kind === 'scam') startCountdown(ev.id);
   }
 
   function showEventResult(r) {
     openModal(`
       <div class="ev-icon">${r.icon || '•'}</div>
       <h2>${esc(r.title)}</h2>
+      ${r.text ? `<p>${rich(r.text)}</p>` : ''}
       <p>${rich(r.result)}</p>
       <div class="lesson"><div class="lesson-h">📘 Урок</div>${rich(r.lesson)}</div>
       <button class="btn btn-primary btn-big" data-modal="next">Дальше</button>`);
+  }
+
+  // Решение события (выбор или истечение ложной срочности) → результат с уроком
+  function afterResolve(r) {
+    if (!r) return;
+    if (S.phase === 'live') ui.marks.push({ month: S.cursor, icon: r.icon || '•' });
+    ui.openId = null; ui.openForced = false;
+    save(); render(); showEventResult(r);
+  }
+
+  // ---------- Отсчёт ложной срочности (время интерфейса; на паузе, пока вкладка скрыта) ----------
+  let countdown = null;
+  function stopCountdown() { if (countdown) { clearInterval(countdown); countdown = null; } }
+  function startCountdown(id) {
+    let left = D.SCAM_SECONDS;
+    countdown = setInterval(() => {
+      if (document.hidden) return;
+      left -= 0.25;
+      const el = $('#countdown');
+      if (el) el.textContent = T.countdown(Math.max(0, Math.ceil(left)));
+      if (left <= 0) { stopCountdown(); afterResolve(E.timeoutEvent(S, id)); }
+    }, 250);
+  }
+
+  // ---------- Лента года ----------
+  // Все числа ленты (месяцы, сроки, остановки) — из движка: currentEvent, nextStop, advance
+  const laneEvents = () => S.pending.map((id) => E.currentEvent(S, id)).filter((ev) => ev && ev.kind !== 'news');
+  const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  let laneTimer = null;
+
+  function renderLane() {
+    const evs = laneEvents();
+    const cells = [];
+    for (let m = 1; m <= 12; m++) {
+      // пришедшие и решённые события — значком, будущие — точкой
+      const icons = ui.marks.filter((x) => x.month === m).map((x) => x.icon)
+        .concat(evs.filter((ev) => ev.month === m).map((ev) => (m <= S.cursor ? ev.icon : '•')));
+      const cls = (m < S.cursor ? ' past' : '') + (m === S.cursor ? ' now' : '');
+      cells.push(`<div class="lane-m${cls}"><span>${MONTHS[m].short}</span><i>${icons.join('')}</i></div>`);
+    }
+    const cards = evs.filter((ev) => ev.kind === 'due' && ev.month <= S.cursor).map((ev) => `
+      <button class="lane-card" data-act="laneOpen" data-id="${ev.id}"><span class="lane-ic">${ev.icon}</span>
+        <span><b>${esc(ev.title)}</b><small>${esc(T.answerBy(ev.deadline))}</small></span></button>`).join('');
+    return `
+      <div class="lane-bar">${cells.join('')}</div>
+      <div class="lane-ctrl">
+        <button class="btn btn-primary" data-act="${ui.playing ? 'lanePause' : 'lanePlay'}">${esc(ui.playing ? T.pause : T.play)}</button>
+        <button class="btn" data-act="laneSkip">${esc(T.skip)}</button>
+        <span class="lane-month">${MONTHS[S.cursor].name}</span>
+      </div>
+      ${cards ? `<div class="lane-cards"><div class="lane-h">${esc(T.cards)}</div>${cards}</div>` : ''}`;
+  }
+  function updateLane() { const el = $('#lane'); if (el) el.innerHTML = renderLane(); }
+
+  // Событие, на котором бегунок стоит сейчас (в порядке очереди)
+  const stopHere = () => laneEvents().find((ev) => ev.stop <= S.cursor) || null;
+
+  function stopLane() { ui.playing = false; clearTimeout(laneTimer); laneTimer = null; }
+  function playLane() { ui.playing = true; updateLane(); step(); }
+  function pauseLane() { stopLane(); save(); updateLane(); }
+
+  function step() {
+    clearTimeout(laneTimer); laneTimer = null;
+    if (!S || S.phase !== 'live' || !ui.playing) return;
+    const ev = stopHere();
+    if (ev) return arrive(ev);
+    if (S.cursor >= 12) { if (!S.pending.length) finishYear(); else stopLane(); return; }
+    if (reducedMotion()) return skipLane();
+    E.advance(S, S.cursor + 1);
+    save(); updateLane();
+    const busy = ui.marks.some((x) => x.month === S.cursor) || laneEvents().some((x) => x.month === S.cursor);
+    laneTimer = setTimeout(step, busy ? 500 : 200);
+  }
+
+  // «Пропустить до события»: сразу к следующей остановке, а если их нет — к декабрю
+  function skipLane() {
+    clearTimeout(laneTimer); laneTimer = null;
+    const stop = E.nextStop(S);
+    E.advance(S, stop == null ? 12 : stop);
+    ui.playing = true;
+    save(); updateLane();
+    const ev = stopHere();
+    if (ev) return arrive(ev);
+    if (!S.pending.length) finishYear();
+  }
+
+  // Бегунок дошёл до события: уведомление решается само, остальное — окно и пауза
+  function arrive(ev) {
+    if (ev.kind === 'toast') {
+      const r = E.resolveEvent(S, ev.choices.findIndex((c) => !c.disabled), ev.id);
+      if (r) {
+        r.text = ev.text;   // в уведомлении — и что случилось (сумма), и результат
+        ui.marks.push({ month: S.cursor, icon: r.icon || '•' });
+        ui.notes.unshift({ age: S.log[0].age, text: S.log[0].text, r });
+        if (ui.notes.length > 30) ui.notes.length = 30;
+        save(); render(); showNotice(r);
+      }
+      laneTimer = setTimeout(step, 500);
+      return;
+    }
+    stopLane(); save(); updateLane();
+    showEvent(ev.id, true);
+  }
+
+  // Уведомление: всплывает на 2,6 с, нажатие открывает результат с уроком
+  function showNotice(r) {
+    ui.notice = r;
+    toastEl.innerHTML = `<span class="notice-ic">${r.icon || '•'}</span><span><b>${esc(r.title)}</b> ${r.text ? rich(r.text) + ' ' : ''}${rich(r.result)}</span>`;
+    toastEl.className = 'toast notice';
+    toastEl.title = T.toastHint;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.classList.add('hidden'); ui.notice = null; }, 2600);
+  }
+
+  function finishYear() {
+    stopLane();
+    const rep = E.endYear(S);
+    if (!rep) return;
+    ui.marks = []; ui.openId = null; ui.openForced = false;
+    save();
+    if (!S.over) render();
+    showYearReport(rep);
   }
 
   // ---------- Итоги года ----------
@@ -631,9 +806,32 @@
       case 'continue': {
         const s = continuable();
         if (!s) return;
-        S = s; ui.setupOpen = false;
+        // та же фаза хода: новость, планирование или лента на паузе (с тем же открытым окном)
+        stopLane();
+        if (S !== s) { S = s; loadUi(S); }
+        ui.setupOpen = false;
         render(); window.scrollTo(0, 0);
-        if (S.pending.length) showNextEvent();
+        if (S.phase === 'news') showNextEvent();
+        else if (S.phase === 'live' && ui.openId) showEvent(ui.openId, ui.openForced);
+        break;
+      }
+      case 'liveYear': {
+        const b2 = E.budget(S);
+        if (b2.balance < 0 && S.cash + S.deposit < -b2.balance &&
+            !confirm(`Расходы больше доходов на ${money(-b2.balance)}, и сбережений не хватит — разница уйдёт в долг по кредитке. Продолжить?`)) return;
+        if (!E.liveYear(S)) return;
+        ui.marks = [];
+        save(); render(); window.scrollTo(0, 0);
+        playLane();
+        break;
+      }
+      case 'lanePlay': playLane(); break;
+      case 'lanePause': pauseLane(); break;
+      case 'laneSkip': skipLane(); break;
+      case 'laneOpen': pauseLane(); showEvent(b.dataset.id, false); break;
+      case 'notice': {
+        const n = ui.notes[+b.dataset.k];
+        if (n) { if (S.phase === 'live') pauseLane(); showEventResult(n.r); }
         break;
       }
       case 'restart': openSetup(); break;
@@ -674,43 +872,48 @@
         if (confirm('Продать квартиру? Ты снова будешь снимать жильё.')) doAct('sellHome');
         break;
       case 'course': case 'jobHunt': case 'insurance': doAct(act); break;
-      case 'endYear': {
-        const b2 = E.budget(S);
-        if (b2.balance < 0 && S.cash + S.deposit < -b2.balance &&
-            !confirm(`Расходы больше доходов на ${money(-b2.balance)}, и сбережений не хватит — разница уйдёт в долг по кредитке. Продолжить?`)) return;
-        const rep = E.endYear(S);
-        if (!rep) return;
-        save();
-        if (!S.over) render();
-        showYearReport(rep);
-        break;
-      }
     }
   });
 
   modal.addEventListener('click', (e) => {
     const b = e.target.closest('[data-modal]');
     if (!b) {
-      if (e.target === modal && !S.pending.length && !modal.querySelector('[data-modal="afterReport"]')) closeModal();
+      // мимо окна закрываются только окна с кнопкой «Закрыть» (словарь, домохозяйство)
+      if (e.target === modal && modal.querySelector('[data-modal="close"]')) onClose();
       return;
     }
     if (b.disabled) return;
     switch (b.dataset.modal) {
-      case 'choose': {
-        const r = E.resolveEvent(S, +b.dataset.i);
-        if (!r) return;
-        save(); render(); showEventResult(r);
+      case 'choose': afterResolve(E.resolveEvent(S, +b.dataset.i, b.dataset.id)); break;
+      case 'next':
+        // новости — следующая по очереди; на ленте — бегунок идёт дальше
+        if (S.phase === 'news') showNextEvent();
+        else if (S.phase === 'live') { closeModal(); playLane(); }
+        else closeModal();
         break;
-      }
-      case 'next': showNextEvent(); break;
+      case 'later': ui.openId = null; ui.openForced = false; closeModal(); playLane(); break;
       case 'afterReport':
         if (S.over) { renderFinal(); window.scrollTo(0, 0); }
         else showNextEvent();
         break;
-      case 'close':
-        if (S && !S.over && S.pending.length) showNextEvent(); else closeModal();
-        break;
+      case 'close': onClose(); break;
     }
+  });
+
+  // «Закрыть» у словаря и домохозяйства: если под ними было окно события, оно открывается снова
+  function onClose() {
+    if (S && !S.over && S.phase === 'news') showNextEvent();
+    else if (S && !S.over && ui.openId && S.pending.includes(ui.openId)) showEvent(ui.openId, ui.openForced);
+    else closeModal();
+  }
+
+  // Нажатие на уведомление — результат с уроком (лента на паузе)
+  toastEl.addEventListener('click', () => {
+    const r = ui.notice;
+    if (!r) return;
+    toastEl.classList.add('hidden'); ui.notice = null;
+    if (S.phase === 'live') pauseLane();
+    showEventResult(r);
   });
 
   // Переключатели семьи на экране «Домохозяйство»: окно вне #app, поэтому свой обработчик только для двух действий
@@ -728,7 +931,7 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !modal.classList.contains('hidden') && modal.querySelector('[data-modal="close"]')) closeModal();
+    if (e.key === 'Escape' && !modal.classList.contains('hidden') && modal.querySelector('[data-modal="close"]')) onClose();
   });
 
   let resizeTimer = null;
