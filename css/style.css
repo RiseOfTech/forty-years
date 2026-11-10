@@ -261,6 +261,38 @@ canvas { width: 100%; display: block; }
 .final-actions .btn-big { flex: 1; margin: 0; }
 .final-actions .btn:not(.btn-big) { padding: 0 22px; }
 
+/* ---------- Лента года ---------- */
+.lane {
+  position: sticky; top: 53px; z-index: 4; max-width: 1400px; margin: 12px auto 0; padding: 12px 14px;
+  background: var(--card); border-radius: var(--radius); box-shadow: 0 6px 24px rgba(40, 30, 10, .12);
+  display: flex; flex-direction: column; gap: 10px; width: calc(100% - 40px); box-sizing: border-box;
+}
+.lane-bar { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 3px; }
+.lane-m { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px 0 4px; border-radius: 8px; background: #f8f5ee; min-width: 0; transition: background .2s; }
+.lane-m span { font-size: 11px; color: var(--muted); font-weight: 600; }
+.lane-m i { font-style: normal; font-size: 14px; line-height: 16px; min-height: 16px; max-width: 100%; overflow: hidden; text-overflow: clip; white-space: nowrap; text-align: center; }
+.lane-m.past { background: var(--accent-soft); }
+.lane-m.now { background: var(--accent); }
+.lane-m.now span { color: #fff; }
+.lane-ctrl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lane-ctrl .btn { min-height: 36px; }
+.lane-month { margin-left: auto; font-weight: 700; }
+.lane-cards { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.lane-h { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; flex-basis: 100%; }
+.lane-card { display: flex; align-items: center; gap: 8px; text-align: left; border: 1.5px solid var(--amber); background: #fff; border-radius: 10px; padding: 6px 10px; max-width: 100%; }
+.lane-card b { display: block; font-size: 13.5px; }
+.lane-card small { display: block; color: var(--amber); font-size: 12px; }
+.lane-ic { font-size: 20px; }
+.grid.is-live [inert]:not(.col-wrap),
+.grid.is-live .col-wrap[inert] > * { opacity: .55; }
+.col-wrap { display: contents; }
+.live-note { text-align: center; padding: 10px; }
+.ev-due { color: var(--amber); font-weight: 700; font-size: 14px; margin-bottom: 8px; }
+.ev-timer { color: var(--red); font-weight: 700; font-size: 15px; margin-bottom: 8px; }
+.log-link { all: unset; cursor: pointer; text-decoration: underline dotted; }
+.toast.notice { background: var(--card); color: var(--ink); font-weight: 400; text-align: left; display: flex; gap: 10px; align-items: flex-start; cursor: pointer; max-width: min(460px, calc(100vw - 32px)); border: 1.5px solid var(--line); }
+.notice-ic { font-size: 22px; line-height: 1; }
+
 /* ---------- Тост ---------- */
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 10px 18px; border-radius: 12px; color: #fff; font-weight: 600; z-index: 30; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); max-width: calc(100vw - 32px); text-align: center; animation: pop .2s; }
 .toast.ok { background: var(--accent); }
@@ -279,7 +311,11 @@ canvas { width: 100%; display: block; }
 @media (max-width: 760px) {
   .grid { grid-template-columns: 1fr; padding: 12px 10px 40px; gap: 12px; }
   .col-right { grid-template-columns: 1fr; display: flex !important; }
-  [data-act="endYear"] { position: sticky; bottom: 10px; z-index: 4; box-shadow: 0 6px 20px rgba(47, 125, 91, .35); }
+  .lane { width: calc(100% - 20px); top: 76px; padding: 10px 8px; margin-top: 8px; }
+  .lane-bar { gap: 2px; }
+  .lane-m span { font-size: 10px; }
+  .lane-m i { font-size: 12px; }
+  [data-act="liveYear"] { position: sticky; bottom: 10px; z-index: 4; box-shadow: 0 6px 20px rgba(47, 125, 91, .35); }
   .top { gap: 10px; padding: 8px 12px; flex-wrap: wrap; }
   .brand { display: none; }
   .progress { order: 3; flex-basis: 100%; }
