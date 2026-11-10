@@ -462,7 +462,7 @@
       s.courseBoost = C.courseBoost;
       s.cooldowns.course = C.courseCooldown;
       s.happiness = clamp(s.happiness - 2, 0, 100);
-      log(s, `Записался на обучение за ${money(cost)}.`, 'info');
+      log(s, `Оплачено обучение: ${money(cost)}.`, 'info');
       return ok(`Обучение оплачено (${money(cost)}). Прибавка — в конце года.`);
     },
     jobHunt(s) {
@@ -640,7 +640,7 @@
     const avgHappy = s.stats.happinessSum / years;
 
     const GRADES = [
-      { min: 1.5, title: 'Финансово свободен', icon: '🏝️', text: 'Капитал и пенсия с запасом покрывают твои расходы. Можно жить как хочется.' },
+      { min: 1.5, title: 'Финансовая свобода', icon: '🏝️', text: 'Капитал и пенсия с запасом покрывают твои расходы. Можно жить как хочется.' },
       { min: 1.0, title: 'Обеспеченная пенсия', icon: '🏡', text: 'Пенсии и дохода с капитала хватает на привычную жизнь.' },
       { min: 0.7, title: 'Скромная пенсия', icon: '🪴', text: 'На жизнь почти хватает, но придётся немного ужаться.' },
       { min: 0.4, title: 'Придётся работать дальше', icon: '🧰', text: 'Без работы доход упадёт вдвое. Выйти на пенсию в 62 не получится.' },
@@ -658,20 +658,20 @@
     const twin0 = s.history[0] ? s.history[0].twin : 0;
     if (twin0 > 0) {
       if (twinReal > nwReal) lessons.push(`«Двойник», который начал с тем же капиталом (${money(twin0)}), вложил его в индексный фонд, каждый год откладывал туда 15% дохода и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
-      else lessons.push(`Ты обогнал «двойника», который начал с тем же капиталом (${money(twin0)}) и откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
+      else lessons.push(`Ты впереди «двойника», который начал с тем же капиталом (${money(twin0)}) и откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
     } else if (twinReal > nwReal) lessons.push(`«Двойник», который каждый год просто откладывал 15% дохода в индексный фонд и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
-    else lessons.push(`Ты обогнал «двойника», который откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
+    else lessons.push(`Ты впереди «двойника», который откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
     const K = countryOf(s);
     if (!K.classic) lessons.push(whereLesson(s, K));
-    if (s.stats.interestPaid > 0) lessons.push(`Ты заплатил банкам процентов на ${money(s.stats.interestPaid)}, а получил с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
+    if (s.stats.interestPaid > 0) lessons.push(`Банкам уплачено процентов на ${money(s.stats.interestPaid)}, а получено с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
     if (s.stats.cardYears > 0) {
       // в «Обычной» — текст v1; в стране с режимами — средняя фактическая ставка за годы с долгом
       const rate = K.classic ? 'под 25–30% годовых' : `в среднем под ${Math.round(s.stats.cardRateSum / s.stats.cardYears * 100)}% годовых`;
-      lessons.push(`${s.stats.cardYears} г. ты жил с долгом по кредитке${K.classic ? '' : ','} ${rate}. Это самый дорогой способ занимать.`);
+      lessons.push(`${s.stats.cardYears} г. жизни с долгом по кредитке${K.classic ? '' : ','} ${rate}. Это самый дорогой способ занимать.`);
     } else lessons.push('Ни одного года с долгом по кредитке — отлично!');
     if (s.stats.startCard) lessons.push(startDebtLesson(s));
-    if (s.stats.bankrupt) lessons.push('Ты прошёл через банкротство. Долги по кредитке растут как снежный ком, если тратить больше, чем зарабатываешь.');
-    if (s.stats.panicSold > 0) lessons.push('Ты продавал акции во время кризиса. Обычно после кризиса рынок восстанавливается, и проданное в панике уже не вернуть.');
+    if (s.stats.bankrupt) lessons.push('В жизни было банкротство. Долги по кредитке растут как снежный ком, если тратить больше, чем зарабатываешь.');
+    if (s.stats.panicSold > 0) lessons.push('Акции продавались во время кризиса. Обычно после кризиса рынок восстанавливается, и проданное в панике уже не вернуть.');
     if (s.stats.scams > 0) lessons.push(`Мошенники и пирамиды обманули тебя ${s.stats.scams} раз(а). Главный признак — обещание высокой доходности и спешка.`);
     lessons.push(avgHappy >= 65 ? `Среднее счастье ${Math.round(avgHappy)} — жизнь удалась не только в цифрах.` :
       avgHappy >= 50 ? `Среднее счастье ${Math.round(avgHappy)}. Деньги — инструмент, а не цель: баланс тоже важен.` :
@@ -690,23 +690,23 @@
     const st = s.stats;
     const debt = `Стартовый долг ${money(st.startCard)} по кредитке`;
     const interest = money(st.startCardInterest || 0);
-    if (st.startCardFreeAge == null) return `${debt} ты так и не погасил сам. Проценты по кредитке за партию — ${interest} в ценах старта.`;
+    if (st.startCardFreeAge == null) return `${debt} так и не погашен самостоятельно. Проценты по кредитке за партию — ${interest} в ценах старта.`;
     const age = st.startCardFreeAge, n = age - s.startAge;
-    const when = `ты закрыл в ${age} ${yearsWord(age)}`;
+    const when = `закрыт в ${age} ${yearsWord(age)}`;
     if (n === 0) return `${debt} ${when}, в первый же год. Проценты по кредитке до этого — ${interest} в ценах старта.`;
     return `${debt} ${when}: ${n} ${yearsWord(n)} свободные деньги уходили банку, а не в копилку. Проценты по кредитке до этого — ${interest} в ценах старта.`;
   }
 
   const times = (x) => '×' + (x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x.toFixed(2)).replace('.', ',');
 
-  // Урок «где ты жил»: страна, годы по режимам, что это значило для вклада и акций
+  // Урок о стране: страна, годы по режимам, что это значило для вклада и акций
   function whereLesson(s, K) {
     const ys = s.stats.regimeYears;
     const parts = Object.keys(D.REGIMES).filter((id) => ys[id]).sort((a, b) => ys[b] - ys[a])
       .map((id) => `${D.REGIMES[id].name} — ${ys[id]} ${yearsWord(ys[id])}`);
     const bad = D.BAD_REGIMES.reduce((a, id) => a + (ys[id] || 0), 0);
     const dep = s.stats.realDeposit, st = s.stats.realStock;
-    return `Ты прожил жизнь в стране «${K.name}» (${K.motif}): ${parts.join(', ')}. Плохих лет — ${bad} из ${gameYears(s)}. ` +
+    return `Жизнь прошла в стране «${K.name}» (${K.motif}): ${parts.join(', ')}. Плохих лет — ${bad} из ${gameYears(s)}. ` +
       `За это время рубль на вкладе в реальных деньгах стал ${times(dep)}, а рубль в индексе акций — ${times(st)}. ` +
       (st < 1 && dep < 1 ? 'Здесь и вклад, и акции проиграли инфляции — ценность лучше сохраняли реальные вещи, например своё жильё. '
         : st > dep ? 'Здесь акции обогнали вклад. ' : 'Здесь вклад обогнал акции. ') +

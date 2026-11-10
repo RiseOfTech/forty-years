@@ -123,7 +123,7 @@
           <ul class="rules">
             <li><b>Один ход — один год.</b> Каждый год ты решаешь, как жить, сколько откладывать, куда вкладывать, брать ли кредиты и ипотеку.</li>
             <li><b>Жизнь подкидывает события:</b> свадьбы, кризисы, болезни, мошенников, премии.</li>
-            <li><b>Цель:</b> к 62 годам выйти на пенсию, на которую можно жить, и не забыть быть счастливым.</li>
+            <li><b>Цель:</b> к 62 годам выйти на пенсию, на которую можно жить, и не забыть про счастье.</li>
           </ul>
           ${cont ? `<div class="start-actions"><button class="btn btn-primary" data-act="continue">Продолжить (тебе ${cont.age})</button></div>` : ''}
           <h2 class="pick-h">Страна</h2>
@@ -181,7 +181,7 @@
         </div>
         <div class="rows">
           ${row('💼 Зарплата', `${mon(S.salary)}/мес`)}
-          ${S.partner ? row('💑 Партнёр', `${mon(S.partner.salary)}/мес`) : row('💑 Семья', 'один')}
+          ${S.partner ? row('💑 Партнёр', `${mon(S.partner.salary)}/мес`) : row('💑 Семья', 'без партнёра')}
           ${S.kids.length ? row('👶 Дети', `${kids}${grown ? ` + ${grown} взрослых` : ''}`) : ''}
           ${row('🏠 Жильё', S.home ? 'своя квартира' : 'аренда')}
           ${S.car ? row('🚗 Машина', 'есть') : ''}
@@ -488,7 +488,7 @@
           <div><span>Счастье</span><b class="${rep.happinessChange >= 0 ? 'pos' : 'neg'}">${Math.round(rep.happiness)} (${rep.happinessChange >= 0 ? '+' : ''}${Math.round(rep.happinessChange)})</b></div>
         </div>
         <div class="sub">* изменение капитала в ценах начала игры, т.е. уже с учётом инфляции.</div>
-        ${rep.salaryChange < m.inflation && rep.salaryChange >= 0 ? '<div class="sub">Зарплата выросла меньше инфляции — в реальности ты стал получать чуть меньше.</div>' : ''}
+        ${rep.salaryChange < m.inflation && rep.salaryChange >= 0 ? '<div class="sub">Зарплата выросла меньше инфляции — в реальности доход стал чуть меньше.</div>' : ''}
         ${notes ? `<ul class="notes">${notes}</ul>` : ''}
       </div>
       <button class="btn btn-primary btn-big" data-modal="afterReport">${S.over ? 'На пенсию →' : 'Следующий год'}</button>`);
