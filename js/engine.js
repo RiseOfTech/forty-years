@@ -23,6 +23,11 @@
     while (u === 0) u = rand(s);
     return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rand(s));
   }
+  // Отдельный поток для месяцев событий: от сида, года и номера k, основной RNG (s.rng) не трогает
+  function monthRand(s, k) {
+    const t0 = { rng: (s.seed ^ Math.imul(s.year, 0x9E3779B1 | 0) ^ k) | 0 };
+    return rand(t0);
+  }
 
   // ---------- Финансовые формулы ----------
   function annuity(principal, rate, years) {
@@ -50,7 +55,7 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 6, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 7, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
@@ -61,6 +66,8 @@
       cooldowns: { course: 0, job: 0 }, courseBoost: 0,
       used: [], lastEvent: null, flags: {}, extraIncome: 0,
       pending: [], params: {},
+      // фаза хода ('news' | 'plan' | 'live'), месяц бегунка ленты, месяц и срок ответа событий ленты { id: { month, due } }
+      phase: 'plan', cursor: 1, when: {},
       stats: { cardYears: 0, cardRateSum: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0,
         regimeYears: {}, realDeposit: 1, realStock: 1 },
       twin: 0, history: [], log: [], final: null,
@@ -464,11 +471,18 @@
       divorce: (mode) => divorce(s, mode),
       custodyKids: () => (s.household.split || []).filter((x) => x.to === 'other').map((x) => x.kid),
       court: (kids, cost) => court(s, kids, cost),
-      // поставить событие следующим в очереди года (сразу после текущего); параметры фиксируются сейчас
+      // поставить событие следующим в очереди года (сразу после решаемого); параметры фиксируются сейчас,
+      // месяц — месяц, в который решено событие (карточку «до срока» могли решить позже её месяца)
       queueNext: (id, params) => {
         const e = eventById(id);
-        s.pending.splice(1, 0, id);
+        const i = resolving ? s.pending.indexOf(resolving) : 0;
+        s.pending.splice(i + 1, 0, id);
         s.params[id] = params || (e.init ? e.init(s, api(s)) : {});
+        if (e.phase !== 'start') {
+          const w = resolving && s.when[resolving];
+          const month = Math.max(w ? w.month : 2, s.cursor || 1);
+          s.when[id] = { month, due: dueMonth(e, month) };
+        }
       },
       annuity,
       monthSpend: () => monthSpend(s),
@@ -587,6 +601,9 @@
   function rollEvents(s) {
     s.pending = [];
     s.params = {};
+    s.when = {};
+    s.cursor = 1;
+    s.phase = 'plan';
     if (s.year === 1) return;
     if (s.macro.regimeChanged) s.pending.push('regimeChange');
     if (s.card > Math.max(budget(s).income, C.startSalary * s.priceIndex)) s.pending.push('debtCrisis');
@@ -612,6 +629,21 @@
       const e = eventById(id);
       s.params[id] = e.init ? e.init(s, g) : {};
     });
+    // месяцы событий ленты (февраль–декабрь) — из отдельного потока, по неубыванию в порядке очереди
+    const lane = s.pending.filter((id) => !isNews(id));
+    const months = lane.map((id, k) => 2 + Math.floor(monthRand(s, k) * 11)).sort((a, b) => a - b);
+    lane.forEach((id, k) => { s.when[id] = { month: months[k], due: dueMonth(eventById(id), months[k]) }; });
+    if (s.pending.some(isNews)) s.phase = 'news';
+  }
+
+  // Новость года: окно до планирования, без срока ответа
+  const isNews = (id) => eventById(id).phase === 'start';
+  // Месяц срока ответа события, пришедшего в месяц month: не раньше его месяца и не позже декабря
+  function dueMonth(e, month) {
+    const d = e.due;
+    if (typeof d === 'number') return Math.min(12, month + d);
+    if (d && typeof d === 'object') return clamp(d.by, month, 12);
+    return month;   // ложная срочность и уведомление — в своём месяце
   }
 
   // Место 5: развод (бросок, если брак шёл весь прошлый год), затем опека, затем рождение. Место 6: одна развилка, иначе одна возможность.
@@ -647,34 +679,111 @@
   // ---------- События ----------
   const eventById = (id) => D.EVENTS.find((e) => e.id === id);
 
-  function currentEvent(s) {
-    if (!s.pending.length) return null;
-    const e = eventById(s.pending[0]);
+  // id события очереди: без id — первое; id не в очереди — null
+  const pendingId = (s, id) => (id == null ? s.pending[0] : (s.pending.includes(id) ? id : undefined));
+  // Как подаётся событие: news — новость года; toast — уведомление (ровно один доступный вариант у события ленты);
+  // now — «сейчас»; scam — ложная срочность; due — «до срока»
+  function eventKind(e, choices) {
+    if (e.phase === 'start') return 'news';
+    if (choices.filter((c) => !c.disabled).length === 1) return 'toast';
+    if (e.due === 'scam') return 'scam';
+    if (e.due === 0) return 'now';
+    return 'due';
+  }
+
+  function currentEvent(s, id) {
+    const pid = pendingId(s, id);
+    if (pid == null) return null;
+    const e = eventById(pid);
     const g = api(s), p = s.params[e.id] || {};
     const choices = (typeof e.choices === 'function' ? e.choices(s, g, p) : e.choices).map((c) => ({
       label: typeof c.label === 'function' ? c.label(s, g, p) : c.label,
       note: c.note || '',
       disabled: !!c.disabled,
     }));
-    return { id: e.id, icon: e.icon || '•', title: e.title, text: e.text(s, g, p), choices };
+    const w = s.when[e.id];
+    const kind = eventKind(e, choices);
+    // stop — месяц, в который лента остановится на событии: срок у «до срока», иначе месяц события
+    return { id: e.id, icon: e.icon || '•', title: e.title, text: e.text(s, g, p), choices,
+      kind, month: w ? w.month : null, due: e.due == null ? null : e.due, deadline: w ? w.due : null,
+      stop: w ? (kind === 'due' ? w.due : w.month) : null,
+      timeout: e.due === 'scam' ? e.timeout : null };
   }
 
-  function resolveEvent(s, index) {
-    if (!s.pending.length) return null;
-    const e = eventById(s.pending[0]);
+  let resolving = null;   // id события, которое сейчас решается (для queueNext)
+  function resolveEvent(s, index, id) {
+    const pid = pendingId(s, id);
+    if (pid == null) return null;
+    const e = eventById(pid);
     const g = api(s), p = s.params[e.id] || {};
     const list = typeof e.choices === 'function' ? e.choices(s, g, p) : e.choices;
     const c = list[index];
     if (!c || c.disabled) return null;
     const cardBefore = s.card;
-    let result = c.run(s, g, p) || '';
+    resolving = e.id;
+    let result;
+    try { result = c.run(s, g, p) || ''; } finally { resolving = null; }
     const toCard = s.card - cardBefore;
     if (toCard > 0 && !/кредитк/.test(result)) result += ` Денег не хватило — ${money(toCard)} ушло в долг по кредитке.`;
     if (!s.used.includes(e.id)) s.used.push(e.id);
-    s.pending.shift();
+    s.pending.splice(s.pending.indexOf(e.id), 1);
+    delete s.when[e.id];
+    // последняя новость года решена — планирование
+    if (s.phase === 'news' && !s.pending.some(isNews)) s.phase = 'plan';
     log(s, `${e.title}: ${c.label.replace(/\s*\(.*\)$/, '')}.`, 'event');
     const lesson = typeof e.lesson === 'function' ? e.lesson(s, g, p) : e.lesson;
-    return { title: e.title, icon: e.icon, result, lesson };
+    return { id: e.id, title: e.title, icon: e.icon, result, lesson };
+  }
+
+  // Истечение ложной срочности: безопасный вариант и текст истечения. Не ложная срочность — null.
+  function timeoutEvent(s, id) {
+    const pid = pendingId(s, id);
+    if (pid == null) return null;
+    const e = eventById(pid);
+    if (e.due !== 'scam') return null;
+    const r = resolveEvent(s, e.timeout, e.id);
+    if (!r) return null;
+    r.result += ' ' + e.timeoutText;
+    r.timedOut = true;
+    return r;
+  }
+
+  // Переход к ленте: только из планирования. Условия событий ленты проверяются один раз по состоянию после планирования;
+  // ложные уходят из очереди без журнала и без отметки «случилось», RNG не возвращается.
+  function liveYear(s) {
+    if (s.over || s.phase !== 'plan') return false;
+    const g = api(s);
+    s.pending = s.pending.filter((id) => {
+      const e = eventById(id);
+      if (!e.cond || e.cond(s, g)) return true;
+      delete s.params[id]; delete s.when[id];
+      return false;
+    });
+    s.phase = 'live';
+    s.cursor = 1;
+    return true;
+  }
+
+  // Ближайшая остановка ленты: месяц нерешённого «сейчас», ложной срочности или уведомления, срок карточки «до срока».
+  // Остановка, которую бегунок уже прошёл (карточка стала уведомлением после решений на ленте), — в текущем месяце.
+  function nextStop(s) {
+    let stop = null;
+    s.pending.forEach((id) => {
+      const w = s.when[id];
+      if (!w) return;
+      const m = Math.max(s.cursor, currentEvent(s, id).stop);
+      if (stop == null || m < stop) stop = m;
+    });
+    return stop;
+  }
+
+  // Сдвинуть бегунок ленты к месяцу month, но не дальше первой остановки. Возвращает новый месяц бегунка.
+  function advance(s, month) {
+    if (s.phase !== 'live') return s.cursor;
+    const stop = nextStop(s);
+    const to = clamp(Math.round(month), s.cursor, 12);
+    s.cursor = stop == null ? to : Math.min(to, Math.max(stop, s.cursor));
+    return s.cursor;
   }
 
   // ---------- Действия игрока ----------
@@ -816,7 +925,9 @@
 
   function act(s, name, ...args) {
     if (s.over) return fail('Игра окончена');
-    if (s.pending.length) return fail('Сначала реши событие');
+    // действия — только при планировании: не при новостях года и не на ленте
+    if (s.phase === 'live') return fail('Год уже идёт: решай события на ленте');
+    if (s.phase === 'news' || s.pending.some(isNews)) return fail('Сначала реши событие');
     const fn = ACTIONS[name];
     if (!fn) return fail('Неизвестное действие');
     const need = D.ACTION_LEVELS[name] || 1;
@@ -1243,6 +1354,8 @@
 
   const Engine = {
     newGame, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
+    // лента года: переход к ленте, бегунок, ближайшая остановка, истечение ложной срочности
+    liveYear, advance, nextStop, timeoutEvent,
     netWorth, totalDebt, consumerDebt, assets, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,
     // чтение без изменения состояния (проверки в Node): шанс развода года, раздел, цель счастья
     divorceChance, divorceQuote, happinessTarget: (s) => happinessTarget(s, budget(s)),

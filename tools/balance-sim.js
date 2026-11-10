@@ -186,6 +186,23 @@ function integrity(s) {
   return null;
 }
 
+// Лента года в начале хода: фаза 'news' или 'plan' (как в очереди), бегунок в январе, у новостей нет месяца,
+// у событий ленты месяц 2–12, срок не раньше месяца и не позже декабря, месяцы по неубыванию в порядке очереди
+function timelineCheck(s) {
+  const news = s.pending.filter((id) => E.currentEvent(s, id).kind === 'news');
+  const want = news.length ? 'news' : 'plan';
+  if (s.phase !== want) return `фаза ${s.phase}, ожидалась ${want}`;
+  if (s.cursor !== 1) return 'cursor=' + s.cursor;
+  let prev = 2;
+  for (const id of s.pending) {
+    const w = s.when[id];
+    if (news.includes(id)) { if (w) return `у новости ${id} есть месяц`; continue; }
+    if (!w || !(w.month >= prev && w.month <= 12 && w.due >= w.month && w.due <= 12)) return `месяц события ${id}: ${JSON.stringify(w)}`;
+    prev = w.month;
+  }
+  return null;
+}
+
 // Экран «Домохозяйство» сходится с бюджетом года (только полная семья): «Остаётся» = баланс, суммы строк дохода,
 // статей и подстрок детей — с точностью до 1 ₽ на слагаемую строку (округление), без NaN в суммах и долях
 function screenCheck(s) {
@@ -332,29 +349,56 @@ const botsFor = (country) => Object.keys(familyFull(country) ? BOTS : BASE_BOTS)
 function playGame(botName, country, start, seed) {
   const bot = BOTS[botName];
   const s = E.newGame(seed, { country, start, difficulty: 'novice' });
-  const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [], events: 0, familyEvents: 0, years: 0, kidHint: 0 };
+  const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [], events: 0, familyEvents: 0, years: 0, kidHint: 0,
+    load: { news: 0, dec: 0, toast: 0, dec3: 0, now2: 0 } };
   const where = `${botName}/${country}/${start}/сид ${seed}`;
+  const fail = (age, msg) => { throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${msg}`); };
+  let guard = 0;
+  const solve = (ev) => {
+    if (guard++ > 10) throw new Error(`${where}/возраст ${s.age}: зациклились события`);
+    const idx = bot.event ? bot.event(s, ev) : pickSafe(ev, bot.prefer);
+    ctx.events++; if (FAMILY_EVENTS.has(ev.id)) ctx.familyEvents++;
+    if (!E.resolveEvent(s, idx, ev.id)) throw new Error(`${where}/возраст ${s.age}: не удалось решить событие ${ev.id}`);
+  };
   while (!s.over) {
     ctx.regimes.push(s.macro.regime);
-    let guard = 0;
-    while (s.pending.length) {
-      if (guard++ > 10) throw new Error(`${where}/возраст ${s.age}: зациклились события`);
-      const ev = E.currentEvent(s);
-      const idx = bot.event ? bot.event(s, ev) : pickSafe(ev, bot.prefer);
-      ctx.events++; if (FAMILY_EVENTS.has(ev.id)) ctx.familyEvents++;
-      if (!E.resolveEvent(s, idx)) throw new Error(`${where}/возраст ${s.age}: не удалось решить событие ${ev.id}`);
-    }
+    const age = s.age;
+    const tl = timelineCheck(s);
+    if (tl) fail(age, tl);
+    guard = 0;
+    // 1. новости года по порядку
+    let ev;
+    while ((ev = E.currentEvent(s)) && ev.kind === 'news') { ctx.load.news++; solve(ev); }
+    if (s.phase !== 'plan') fail(age, `после новостей фаза ${s.phase}`);
+    // 2. планирование: обучение, поиск работы, семья, деньги
     if (bot.career !== false) career(s, ctx);
     if (bot.family) bot.family(s);
     bot.year(s, ctx);
     ctx.years++;
-    const age = s.age;
-    // экран «Домохозяйство» и подсказка о детях — по бюджету, с которым проживётся этот год
+    // экран «Домохозяйство» и подсказка о детях — по бюджету после планирования
     if (s.household) {
       const sc = screenCheck(s);
-      if (sc) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${sc}`);
+      if (sc) fail(age, sc);
       if (E.advice(s).some((a) => a.id === 'kids')) ctx.kidHint++;
     }
+    // 3. лента: проверка условий, события по порядку очереди
+    if (!E.liveYear(s)) fail(age, 'liveYear отказал');
+    if (E.act(s, 'lifestyle', s.lifestyle).ok) fail(age, 'действие разрешено на ленте');
+    let dec = 0, now = 0;
+    while ((ev = E.currentEvent(s))) {
+      if (ev.kind === 'news') fail(age, `новость ${ev.id} на ленте`);
+      const c0 = s.cursor, stop = E.advance(s, 12);
+      const at = ev.stop;
+      if (!(stop >= c0 && stop <= 12 && stop <= Math.max(at, c0))) fail(age, `бегунок ${c0} → ${stop}, событие ${ev.id} в ${ev.month}, срок ${ev.deadline}`);
+      if (ev.kind === 'toast') ctx.load.toast++; else dec++;
+      if (ev.kind === 'now') now++;
+      solve(ev);
+    }
+    if (E.advance(s, 12) !== 12) fail(age, `бегунок не дошёл до декабря: ${s.cursor}`);
+    ctx.load.dec += dec;
+    if (dec >= 3) ctx.load.dec3++;
+    if (now >= 2) ctx.load.now2++;
+    if (s.pending.length) fail(age, `очередь не пуста перед endYear: ${s.pending.join(', ')}`);
     if (!E.endYear(s)) throw new Error(`${where}/возраст ${age}: endYear вернул null`);
     const b = integrity(s);
     if (b) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${b}`);
@@ -417,8 +461,11 @@ function runCountry(country, start, runs, seed) {
   const best = Object.keys(BASE_BOTS).sort((a, b) => rows[b].cov - rows[a].cov)[0];
   const years = all.reduce((a, g) => a + g.ctx.years, 0);
   const events = { perYear: all.reduce((a, g) => a + g.ctx.events, 0) / years, family: all.reduce((a, g) => a + g.ctx.familyEvents, 0) / years };
+  // нагрузка событиями на ленте (базовые боты): новости, решения (без уведомлений) и уведомления в год, доли тяжёлых лет
+  const L = (k) => all.reduce((a, g) => a + g.ctx.load[k], 0) / years;
+  const load = { news: L('news'), dec: L('dec'), toast: L('toast'), dec3: L('dec3'), now2: L('now2') };
   const family = familyFull(country);
-  return { rows, best, runs, events, family, marriage: family ? marriageStats(all) : null,
+  return { rows, best, runs, events, load, family, marriage: family ? marriageStats(all) : null,
     regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
 }
 
@@ -465,6 +512,12 @@ function printCountry(id, start, r) {
       `с двумя и больше ${(mq.two * 100).toFixed(1).replace('.', ',')}% (без spender ${(mq.twoNoSpender * 100).toFixed(1).replace('.', ',')}%)`);
   }
   console.log(`событий в год (базовые боты): ${r.events.perYear.toFixed(2).replace('.', ',')}` + (r.family ? `, из них семейных ${r.events.family.toFixed(2).replace('.', ',')}` : ''));
+  if (start === 'graduate') {
+    const n = (x) => x.toFixed(2).replace('.', ','), p = (x) => (x * 100).toFixed(1).replace('.', ',') + '%';
+    const L = r.load;
+    console.log(`нагрузка (базовые боты, вне критериев): новостей в год ${n(L.news)}, решений на ленте ${n(L.dec)}, уведомлений ${n(L.toast)}; ` +
+      `лет с ≥3 решениями ${p(L.dec3)}, лет с ≥2 «сейчас» ${p(L.now2)}`);
+  }
   // «Должник»: медиана возраста, в котором бот сам закрыл стартовый долг (только по закрывшим), и доля партий без закрытия
   if (start === 'debtor') {
     const parts = Object.entries(r.rows).map(([name, x]) => {
