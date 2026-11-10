@@ -3,10 +3,11 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v1';
+  const SAVE_KEY = 'forty-years-save-v6';
 
   let S = null;
-  const ui = { amount: '', down: '', loan: '' };
+  // setup — выбор на стартовом экране; setupOpen — стартовый экран открыт поверх партии
+  const ui = { amount: '', down: '', loan: '', setup: null, setupOpen: false };
 
   const $ = (sel) => document.querySelector(sel);
   const app = $('#app'), modal = $('#modal'), modalCard = $('#modal-card'), toastEl = $('#toast');
@@ -23,8 +24,37 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 1 ? s : null;
+      return s && s.version === 6 ? s : null;
     } catch (e) { return null; }
+  }
+
+  // ---------- Настройка партии ----------
+  const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+  // Предвыбор страны из адреса (?country=chronic); неизвестная страна игнорируется
+  function countryParam() {
+    try {
+      const id = new URLSearchParams(window.location.search).get('country');
+      return id && has(D.COUNTRIES, id) ? id : 'classic';
+    } catch (e) { return 'classic'; }
+  }
+  // Выбор на стартовом экране: из текущей партии, иначе из адреса и значений по умолчанию
+  function initSetup() {
+    ui.setup = S ? { country: S.country, start: S.start, difficulty: S.difficulty }
+      : { country: countryParam(), start: 'graduate', difficulty: 'novice' };
+  }
+  function openSetup() {
+    initSetup();
+    ui.setupOpen = true;
+    closeModal();
+    render();
+    window.scrollTo(0, 0);
+  }
+  function startNewGame() {
+    S = E.newGame(undefined, ui.setup);
+    ui.amount = ui.down = ui.loan = '';
+    ui.setupOpen = false;
+    save(); render();
+    window.scrollTo(0, 0);
   }
 
   // ---------- Тост ----------
@@ -49,26 +79,63 @@
   function closeModal() { modal.classList.add('hidden'); modalCard.innerHTML = ''; }
 
   // ---------- Стартовый экран ----------
+  // Партия, которую можно продолжить: текущая в памяти или сохранённая
+  function continuable() {
+    const s = S || load();
+    return s && !s.over ? s : null;
+  }
+
+  // Порядок карточек стран: страны с режимами, затем «Обычная» 4-й карточкой
+  const countryOrder = () => Object.keys(D.COUNTRIES).sort((a, b) => !!D.COUNTRIES[a].classic - !!D.COUNTRIES[b].classic);
+  const ageText = (ages) => ages[0] === ages[1] ? `${ages[0]} ${D.fmt.yearsWord(ages[0])}` : `${ages[0]}–${ages[1]} ${D.fmt.yearsWord(ages[1])}`;
+  const riskDots = (r) => '●'.repeat(r) + '○'.repeat(Math.max(0, 3 - r));
+
+  function pickCard(group, id, active, body, disabled) {
+    return `<button class="pick ${active ? 'active' : ''}" data-act="pick" data-group="${group}" data-id="${id}" ${disabled ? 'disabled' : ''} aria-pressed="${active}">${body}</button>`;
+  }
+
   function renderStart() {
-    const saved = load();
-    const canContinue = saved && !saved.over;
+    if (!ui.setup) initSetup();
+    const set = ui.setup;
+    const cont = continuable();
+    const countries = countryOrder().map((id) => {
+      const K = D.COUNTRIES[id];
+      return pickCard('country', id, set.country === id, `
+        <b>${esc(K.name)}</b>
+        ${K.motif ? `<small>${esc(K.motif)}</small>` : ''}
+        <ul>${K.traits.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+        <span class="risk" title="Риск">риск <i>${riskDots(K.risk)}</i></span>`);
+    }).join('');
+    const starts = Object.values(D.STARTS).map((st) => pickCard('start', st.id, set.start === st.id, `
+        <b>${esc(st.name)}</b>
+        <span class="pick-age">${ageText(st.ages)}</span>
+        <ul>${st.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
+        <small class="pick-lesson">${esc(st.lesson)}</small>`)).join('');
+    const levels = D.DIFFICULTIES.map((d) => pickCard('difficulty', d.id, set.difficulty === d.id, `
+        <b>${esc(d.name)}${d.available ? '' : ' <span class="soon">скоро</span>'}</b>
+        <small>${esc(d.desc)}</small>`, !d.available)).join('');
     app.innerHTML = `
       <div class="start">
         <div class="start-card">
-          <div class="start-badge">22 → 62</div>
+          <div class="start-badge">→ 62</div>
           <h1>Сорок лет</h1>
           <p class="lead">Игра о личных финансах. Проживи целую жизнь за 20 минут и узнай, хватит ли тебе денег на старость.</p>
           <ul class="rules">
-            <li><b>Один ход — один год.</b> Тебе 22, есть первая работа, съёмная квартира и 60 тыс ₽.</li>
-            <li><b>Каждый год ты решаешь:</b> как жить, сколько откладывать, куда вкладывать, брать ли кредиты и ипотеку.</li>
+            <li><b>Один ход — один год.</b> Каждый год ты решаешь, как жить, сколько откладывать, куда вкладывать, брать ли кредиты и ипотеку.</li>
             <li><b>Жизнь подкидывает события:</b> свадьбы, кризисы, болезни, мошенников, премии.</li>
-            <li><b>Цель:</b> к 62 годам выйти на пенсию, на которую можно жить, и не забыть быть счастливым.</li>
+            <li><b>Цель:</b> к 62 годам выйти на пенсию, на которую можно жить, и не забыть про счастье.</li>
           </ul>
+          ${cont ? `<div class="start-actions"><button class="btn btn-primary" data-act="continue">Продолжить (тебе ${cont.age})</button></div>` : ''}
+          <h2 class="pick-h">Страна</h2>
+          <div class="pick-grid">${countries}</div>
+          <h2 class="pick-h">Старт жизни</h2>
+          <div class="pick-grid">${starts}</div>
+          <h2 class="pick-h">Сложность</h2>
+          <div class="pick-grid">${levels}</div>
           <div class="start-actions">
-            ${canContinue ? `<button class="btn btn-primary" data-act="continue">Продолжить (тебе ${saved.age})</button>` : ''}
-            <button class="btn ${canContinue ? '' : 'btn-primary'}" data-act="newGame">Начать новую жизнь</button>
+            <button class="btn ${cont ? '' : 'btn-primary'}" data-act="newGame">Начать новую жизнь</button>
           </div>
-          <p class="hint">Цифры и события вымышленные, но законы экономики настоящие.</p>
+          <p class="hint">Страны, цифры и события вымышленные, но законы экономики настоящие.</p>
         </div>
       </div>`;
   }
@@ -105,6 +172,12 @@
     const h = Math.round(S.happiness);
     const hCls = h >= 65 ? 'good' : h >= 45 ? 'mid' : 'bad';
     const kids = E.activeKids(S), grown = S.kids.length - kids;
+    // в полной семье партнёр и дети — в карточке «Семья»
+    const hv = E.householdView(S);
+    const family = hv ? '' : `
+          ${S.partner ? row('💑 Партнёр', `${mon(S.partner.salary)}/мес`) : row('💑 Семья', 'без партнёра')}
+          ${S.kids.length ? row('👶 Дети', `${kids}${grown ? ` + ${grown} взрослых` : ''}`) : ''}`;
+    const self = hv && hv.self.status ? ` <small>${hv.self.status}</small>` : '';
     return `
       <div class="card">
         <h2>Жизнь ${q('happiness')}</h2>
@@ -113,14 +186,73 @@
           <div class="bar"><div class="bar-fill ${hCls}" style="width:${h}%"></div></div>
         </div>
         <div class="rows">
-          ${row('💼 Зарплата', `${mon(S.salary)}/мес`)}
-          ${S.partner ? row('💑 Партнёр', `${mon(S.partner.salary)}/мес`) : row('💑 Семья', 'один')}
-          ${S.kids.length ? row('👶 Дети', `${kids}${grown ? ` + ${grown} взрослых` : ''}`) : ''}
+          ${row('💼 Зарплата' + self, `${mon(S.salary)}/мес`)}${family}
           ${row('🏠 Жильё', S.home ? 'своя квартира' : 'аренда')}
           ${S.car ? row('🚗 Машина', 'есть') : ''}
           ${row(`🩺 ДМС ${q('insurance')}`, S.insurance ? 'есть' : 'нет')}
         </div>
       </div>`;
+  }
+
+  // Переключатель семьи (карточка «Семья» и экран «Домохозяйство»)
+  const famToggle = (act, items) => `<div class="fam-toggle">${items.map((x) =>
+    `<button class="ls ${x.active ? 'active' : ''}" data-act="${act}" data-id="${x.id}" aria-pressed="${x.active}"${x.desc ? ` title="${esc(x.desc)}"` : ''}><b>${esc(x.name)}</b></button>`).join('')}</div>`;
+
+  // Карточка «Семья» — только в полной семье; все суммы из движка (householdView)
+  function renderFamily() {
+    const hv = E.householdView(S);
+    if (!hv) return '';
+    const partner = hv.partner
+      ? row(`💑 Партнёр${hv.partner.status ? ` <small>${hv.partner.status}</small>` : ''}`, `${mon(hv.partner.income)}/мес`)
+      : row('💑 Партнёр', 'пока нет');
+    const MT = D.MARRIAGE_TEXT;
+    const mood = hv.mood ? row(`💞 ${MT.moodH}`, esc(hv.mood)) : '';
+    const kids = hv.kids.map((k) => row(`👶 ${k.age} ${D.fmt.yearsWord(k.age)} <small>${esc(k.stage)}</small>`, `${mon(k.cost)}/мес`)).join('');
+    const apart = hv.apart ? row(`👶 ${MT.apartH}`, esc(MT.apart(hv.apart))) : '';
+    const nanny = hv.nanny ? row('🧑‍🍼 Няня', `${mon(hv.nanny)}/мес`) : '';
+    const grown = hv.grown ? row('🧑 Взрослые дети', String(hv.grown)) : '';
+    const flows = hv.flows.map((f) => row(esc(f.label), `${f.dir > 0 ? '+' : '−'}${mon(f.amount)}/мес`, f.dir > 0 ? 'inc' : 'exp')).join('');
+    return `
+      <div class="card">
+        <h2>Семья</h2>
+        <div class="rows">${partner}${mood}${kids}${apart}${nanny}${grown}${flows}</div>
+        <div class="fam-h">Траты на детей</div>
+        ${famToggle('kidSpend', hv.spend)}
+        <div class="fam-h">Планы на детей</div>
+        ${famToggle('kidPlans', hv.plans)}
+        <button class="btn fam-more" data-act="household">${D.HOUSEHOLD_TEXT.more}</button>
+      </div>`;
+  }
+
+  // Экран «Домохозяйство» — окно поверх игры; все суммы и доли из движка (householdScreen), здесь только формат
+  function showHousehold(keepScroll) {
+    const h = E.householdScreen(S);
+    if (!h) return;
+    const T = D.HOUSEHOLD_TEXT;
+    const top = keepScroll ? modalCard.scrollTop : 0;
+    const note = (r) => (r.note ? ` <small>${esc(r.note)}</small>` : '');
+    const share = (x) => (x != null ? `<small class="hh-share">${pct(x, 0)}</small>` : '');
+    const line = (r, cls, withShare) => row(`${esc(r.label)}${note(r)}`, `${money(r.month)}${withShare ? share(r.share) : ''}`, cls);
+    const income = h.income.rows.map((r) => line(r, 'inc')).join('');
+    const spend = h.spend.rows.map((r) => line(r, 'exp', true) + r.sub.map((x) => line(x, 'hh-sub')).join('')).join('');
+    openModal(`
+      <div class="ev-age">${[h.head.who, h.head.apart ? D.MARRIAGE_TEXT.apart(h.head.apart) : '', h.head.mood || '', `${h.head.age} ${D.fmt.yearsWord(h.head.age)}`].filter(Boolean).map(esc).join(' · ')}</div>
+      <h2>${T.title}</h2>
+      <div class="hh">
+        <div class="hh-h"><span>${T.incomeH}</span><b>${money(h.income.month)} <small>${T.perMonth}</small></b></div>
+        <div class="rows">${income}</div>
+        <div class="hh-h"><span>${T.spendH}</span><b>${money(h.spend.month)}${share(h.spend.share)}</b></div>
+        <div class="rows">${spend}</div>
+        <div class="total ${h.left.year >= 0 ? 'pos' : 'neg'}"><span>${T.left} <small>${T.perMonth}</small></span><b>${signed(h.left.month)}</b></div>
+        <div class="fam-h">${T.spendToggle}</div>
+        ${famToggle('kidSpend', h.spendToggle)}
+        <div class="fam-h">${T.plansToggle}</div>
+        ${famToggle('kidPlans', h.plansToggle)}
+      </div>
+      <button class="btn btn-primary btn-big" data-modal="close">${T.close}</button>`, true);
+    // фокус на «Закрыть», а не на первом переключателе: иначе рамка фокуса похожа на выбранный вариант
+    modalCard.querySelector('[data-modal="close"]').focus({ preventScroll: true });
+    modalCard.scrollTop = top;
   }
 
   function renderBudget() {
@@ -136,6 +268,7 @@
           ${line(`Жизнь (${D.LIFESTYLES[S.lifestyle].name.toLowerCase()})`, b.living, '−')}
           ${line(S.home ? 'Квартира (обслуживание)' : 'Аренда', b.housing, '−')}
           ${line('Дети', b.kids, '−')}
+          ${(b.flowList || []).map((f) => line(esc(f.label), f.amount, f.dir > 0 ? '+' : '−')).join('')}
           ${line('Машина', b.car, '−')}
           ${line('ДМС', b.insurance, '−')}
           ${line(`Платежи по кредитам ${q('annuity')}`, b.loans, '−')}
@@ -232,9 +365,12 @@
 
   function renderEconomy() {
     const m = S.macro, p = S.prevMacro;
+    const R = m.regime && D.REGIMES[m.regime];
+    const regime = R ? `<div class="regime ${R.tone}"><span>Режим ${q('regime')}</span><b>${esc(R.name)} · ${m.regimeYear}-й год</b></div>` : '';
     return `
       <div class="card">
         <h2>Экономика ${m.crisis ? '<span class="tag bad">кризис</span>' : ''}</h2>
+        ${regime}
         <div class="eco">
           <div><span>Ключевая ставка ${q('keyRate')}</span><b>${pct(m.keyRate)}</b></div>
           <div><span>Вклады</span><b>${pct(m.depositRate)}</b></div>
@@ -246,7 +382,7 @@
           <div><span>Инфляция ${q('inflation')}</span><b>${pct(p.inflation)}</b></div>
           <div><span>Акции</span><b class="${(1 + p.stockShock) * (1 + p.stockReturn) - 1 >= 0 ? 'pos' : 'neg'}">${signed2((1 + p.stockShock) * (1 + p.stockReturn) - 1)}</b></div>
           <div><span>Недвижимость</span><b>${signed2(p.houseGrowth)}</b></div>
-          <div><span>Цены с начала</span><b>×${S.priceIndex.toFixed(2).replace('.', ',')}</b></div>
+          <div><span>Цены с начала</span><b>×${S.priceIndex >= 100 ? Math.round(S.priceIndex).toLocaleString('ru-RU') : S.priceIndex.toFixed(2).replace('.', ',')}</b></div>
         </div>` : '<div class="sub">Доходность акций и инфляцию этого года ты узнаешь только в конце года — как в жизни.</div>'}
       </div>`;
   }
@@ -263,11 +399,12 @@
   }
 
   function renderGame() {
-    const progress = ((S.year - 1) / C.years) * 100;
+    const years = E.gameYears(S);
+    const progress = ((S.year - 1) / years) * 100;
     app.innerHTML = `
       <header class="top">
         <div class="brand">Сорок лет</div>
-        <div class="age"><b>${S.age}</b> лет <span>· год ${S.year} из ${C.years}</span></div>
+        <div class="age"><b>${S.age}</b> лет <span>· год ${S.year} из ${years}</span></div>
         <div class="progress"><div style="width:${progress}%"></div></div>
         <div class="top-actions">
           <button class="btn btn-ghost" data-act="glossary">Словарь</button>
@@ -275,7 +412,7 @@
         </div>
       </header>
       <main class="grid">
-        <section class="col-left">${renderCapital()}${renderLife()}</section>
+        <section class="col-left">${renderCapital()}${renderLife()}${renderFamily()}</section>
         <section class="col-mid">
           ${renderBudget()}${renderLifestyle()}${renderMoney()}${renderDecisions()}
           <button class="btn btn-primary btn-big" data-act="endYear">Прожить год →</button>
@@ -292,7 +429,7 @@
   }
 
   function render() {
-    if (!S) return renderStart();
+    if (!S || ui.setupOpen) return renderStart();
     if (S.over) return renderFinal();
     renderGame();
   }
@@ -319,7 +456,7 @@
     const css = getComputedStyle(document.documentElement);
     const col = (n) => css.getPropertyValue(n).trim();
     const padL = 52, padR = 10, padT = 10, padB = 22;
-    const x0 = C.startAge, x1 = C.startAge + C.years;
+    const x0 = S.startAge, x1 = S.endAge;
     const series = [hist.map((p) => p.nw), hist.map((p) => -p.debt)];
     if (withTwin) series.push(hist.map((p) => p.twin));
     let ymax = Math.max(1, ...series.flat()), ymin = Math.min(0, ...series.flat());
@@ -417,7 +554,7 @@
           <div><span>Счастье</span><b class="${rep.happinessChange >= 0 ? 'pos' : 'neg'}">${Math.round(rep.happiness)} (${rep.happinessChange >= 0 ? '+' : ''}${Math.round(rep.happinessChange)})</b></div>
         </div>
         <div class="sub">* изменение капитала в ценах начала игры, т.е. уже с учётом инфляции.</div>
-        ${rep.salaryChange < m.inflation && rep.salaryChange >= 0 ? '<div class="sub">Зарплата выросла меньше инфляции — в реальности ты стал получать чуть меньше.</div>' : ''}
+        ${rep.salaryChange < m.inflation && rep.salaryChange >= 0 ? '<div class="sub">Зарплата выросла меньше инфляции — в реальности доход стал чуть меньше.</div>' : ''}
         ${notes ? `<ul class="notes">${notes}</ul>` : ''}
       </div>
       <button class="btn btn-primary btn-big" data-modal="afterReport">${S.over ? 'На пенсию →' : 'Следующий год'}</button>`);
@@ -432,7 +569,7 @@
       <div class="final">
         <div class="card final-head">
           <div class="final-icon">${f.grade.icon}</div>
-          <div class="ev-age">Тебе 62. Пора на пенсию.</div>
+          <div class="ev-age">Тебе ${S.age}. Пора на пенсию.</div>
           <h1>${esc(f.grade.title)}</h1>
           <p>${esc(f.grade.text)}</p>
         </div>
@@ -452,7 +589,7 @@
           <ul class="lessons">${f.lessons.map((l) => `<li>${rich(l)}</li>`).join('')}</ul>
         </div>
         <div class="final-actions">
-          <button class="btn btn-primary btn-big" data-act="newGame">Прожить ещё одну жизнь</button>
+          <button class="btn btn-primary btn-big" data-act="restart">Прожить ещё одну жизнь</button>
           <button class="btn" data-act="glossary">Словарь</button>
         </div>
       </div>`;
@@ -490,15 +627,23 @@
     if (!b || b.disabled) return;
     const act = b.dataset.act, amount = num(ui.amount);
     switch (act) {
-      case 'newGame':
-        if (S && !S.over && !confirm('Начать новую жизнь? Текущая игра будет потеряна.')) return;
-        S = E.newGame(); ui.amount = ui.down = ui.loan = ''; save(); render(); break;
-      case 'continue': S = load(); render(); if (S && S.pending.length) showNextEvent(); break;
-      case 'restart':
-        if (!confirm('Начать новую жизнь? Текущая игра будет потеряна.')) return;
-        S = E.newGame(); ui.amount = ui.down = ui.loan = ''; save(); render(); break;
+      case 'newGame': startNewGame(); break;
+      case 'continue': {
+        const s = continuable();
+        if (!s) return;
+        S = s; ui.setupOpen = false;
+        render(); window.scrollTo(0, 0);
+        if (S.pending.length) showNextEvent();
+        break;
+      }
+      case 'restart': openSetup(); break;
+      case 'pick':
+        if (has(ui.setup, b.dataset.group)) { ui.setup[b.dataset.group] = b.dataset.id; render(); }
+        break;
       case 'glossary': showGlossary(b.dataset.term); break;
       case 'lifestyle': doAct('lifestyle', +b.dataset.i); break;
+      case 'kidSpend': case 'kidPlans': doAct(act, b.dataset.id); break;
+      case 'household': showHousehold(); break;
       case 'fill': ui.amount = String(Math.floor(S.cash * +b.dataset.frac)); render(); break;
       case 'fillCushion': {
         const bud = E.budget(S), target = Math.round((bud.expenses + bud.loans) / 2);
@@ -566,6 +711,14 @@
         if (S && !S.over && S.pending.length) showNextEvent(); else closeModal();
         break;
     }
+  });
+
+  // Переключатели семьи на экране «Домохозяйство»: окно вне #app, поэтому свой обработчик только для двух действий
+  modal.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act="kidSpend"], [data-act="kidPlans"]');
+    if (!b || b.disabled) return;
+    doAct(b.dataset.act, b.dataset.id);
+    showHousehold(true);
   });
 
   // Глоссарий из модалки (значок «?» внутри финала/отчёта)

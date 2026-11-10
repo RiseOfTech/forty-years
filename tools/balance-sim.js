@@ -1,36 +1,560 @@
-/* Баланс: 4 стратегии ботов × 200 партий. Запуск: node tools/balance-sim.js */
+/* Баланс «Сорока лет».
+   node tools/balance-sim.js [--country <id|all>] [--start <id|all>] [--runs <n>] [--seed <n>]
+   node tools/balance-sim.js --legacy   — регрессия v1 в стране «Обычная» */
+'use strict';
 const E = require('../js/engine.js');
-const bad = (s) => { for (const k of ['cash','deposit','stocks','card','salary','happiness','priceIndex']) if (!isFinite(s[k])) return k; if (s.cash < -1) return 'negcash'; return null; };
-const strategies = {
-  spender: (s) => { E.act(s,'lifestyle',3); },
-  saver: (s) => { E.act(s,'lifestyle',1); E.act(s,'payCard',s.cash); E.act(s,'deposit',s.cash); },
+
+// ---------- Параметры ----------
+function parseArgs(argv) {
+  const o = { country: 'all', start: 'all', runs: 200, seed: 1000, legacy: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--legacy') o.legacy = true;
+    else if (a === '--country') o.country = argv[++i];
+    else if (a === '--start') o.start = argv[++i];
+    else if (a === '--runs') o.runs = parseInt(argv[++i], 10);
+    else if (a === '--seed') o.seed = parseInt(argv[++i], 10);
+    else { console.error('Неизвестный параметр: ' + a); process.exit(2); }
+  }
+  if (!(o.runs > 0) || !isFinite(o.seed)) { console.error('Неверные --runs или --seed'); process.exit(2); }
+  return o;
+}
+
+const med = (a) => { a = [...a].sort((x, y) => x - y); return a[a.length >> 1]; };
+const p10 = (a) => { a = [...a].sort((x, y) => x - y); return a[Math.floor(a.length * 0.1)]; };
+
+// ---------- Регрессия v1 ----------
+// Прежние 4 бота с прежней логикой событий, сиды 1000–1199. Код ботов не менять:
+// любое отличие ломает сравнение с записанной таблицей.
+const LEGACY_EXPECTED = {
+  spender: { nw: -846375, cov: 0.326, happy: 36.44, twin: 11550554, pi: 13.7341, sum: 149835091,
+    grades: { 'В долговой яме': 130, 'Придётся работать дальше': 31, 'Бедная старость': 29, 'Обеспеченная пенсия': 5, 'Скромная пенсия': 5 } },
+  saver: { nw: 27408279, cov: 2.1071, happy: 60.18, twin: 13097991, pi: 13.3744, sum: 5582085600,
+    grades: { 'Финансовая свобода': 155, 'Скромная пенсия': 10, 'Придётся работать дальше': 4, 'Обеспеченная пенсия': 30, 'Бедная старость': 1 } },
+  typical: { nw: 11879622, cov: 0.8448, happy: 64.81, twin: 12506873, pi: 13.3744, sum: 2701496977,
+    grades: { 'Обеспеченная пенсия': 33, 'Скромная пенсия': 121, 'Придётся работать дальше': 37, 'Финансовая свобода': 9 } },
+  investor: { nw: 88495886, cov: 6.1487, happy: 61.54, twin: 19585688, pi: 13.0772, sum: 20287128151,
+    grades: { 'Финансовая свобода': 198, 'Обеспеченная пенсия': 2 } },
+};
+
+function legacyBad(s) {
+  for (const k of ['cash', 'deposit', 'stocks', 'card', 'salary', 'happiness', 'priceIndex']) if (!isFinite(s[k])) return k;
+  if (s.cash < -1) return 'negcash';
+  return null;
+}
+
+const LEGACY_BOTS = {
+  spender: (s) => { E.act(s, 'lifestyle', 3); },
+  saver: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); E.act(s, 'deposit', s.cash); },
   typical: (s) => {
-    let best=0; for(let i=0;i<4;i++){ s.lifestyle=i; const b=E.budget(s); if(b.balance>=0.1*b.income) best=i; }
-    E.act(s,'lifestyle',best); E.act(s,'payCard',s.cash); E.act(s,'deposit',s.cash);
+    let best = 0; for (let i = 0; i < 4; i++) { s.lifestyle = i; const b = E.budget(s); if (b.balance >= 0.1 * b.income) best = i; }
+    E.act(s, 'lifestyle', best); E.act(s, 'payCard', s.cash); E.act(s, 'deposit', s.cash);
   },
   investor: (s) => {
-    E.act(s,'lifestyle',1); E.act(s,'payCard',s.cash);
-    const b=E.budget(s); const cushion=(b.expenses+b.loans)/2;
-    if (s.deposit < cushion) E.act(s,'deposit',Math.min(s.cash,cushion-s.deposit));
-    if (s.cooldowns.course===0 && s.age<45) E.act(s,'course');
-    if (s.cooldowns.job===0 && s.age<50) E.act(s,'jobHunt');
-    E.act(s,'buyStocks',s.cash);
+    E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash);
+    const b = E.budget(s); const cushion = (b.expenses + b.loans) / 2;
+    if (s.deposit < cushion) E.act(s, 'deposit', Math.min(s.cash, cushion - s.deposit));
+    if (s.cooldowns.course === 0 && s.age < 45) E.act(s, 'course');
+    if (s.cooldowns.job === 0 && s.age < 50) E.act(s, 'jobHunt');
+    E.act(s, 'buyStocks', s.cash);
   },
 };
-for (const [name, strat] of Object.entries(strategies)) {
-  const res=[]; const grades={};
-  for (let i=0;i<200;i++){
-    const s=E.newGame(1000+i);
-    while(!s.over){
-      let guard=0;
-      while(s.pending.length && guard++<10){ const ev=E.currentEvent(s); let idx=ev.choices.findIndex(c=>!c.disabled); if(name==='investor'){ const n=ev.choices.length; idx = ev.choices.findIndex((c,j)=>!c.disabled && (/Отказ|Пропуст|Не покуп|Положить|Ничего|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Купить квартиру/.test(c.label))); if(idx<0) idx=ev.choices.findIndex(c=>!c.disabled);} const r=E.resolveEvent(s,idx); if(!r) throw new Error('resolve failed '+ev.id); }
-      strat(s);
-      const r=E.endYear(s); if(!r) throw new Error('endYear null');
-      const b=bad(s); if(b) throw new Error(name+' seed '+(1000+i)+' bad '+b+' age '+s.age);
+const LEGACY_PICK = /Отказ|Пропуст|Не покуп|Положить|Ничего|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Купить квартиру/;
+
+function runLegacy() {
+  const out = {};
+  for (const [name, strat] of Object.entries(LEGACY_BOTS)) {
+    const res = []; const grades = {};
+    for (let i = 0; i < 200; i++) {
+      const s = E.newGame(1000 + i);
+      while (!s.over) {
+        let guard = 0;
+        while (s.pending.length && guard++ < 10) {
+          const ev = E.currentEvent(s);
+          let idx = ev.choices.findIndex((c) => !c.disabled);
+          if (name === 'investor') {
+            idx = ev.choices.findIndex((c) => !c.disabled && LEGACY_PICK.test(c.label));
+            if (idx < 0) idx = ev.choices.findIndex((c) => !c.disabled);
+          }
+          if (!E.resolveEvent(s, idx)) throw new Error('resolve failed ' + ev.id);
+        }
+        strat(s);
+        if (!E.endYear(s)) throw new Error('endYear null');
+        const b = legacyBad(s); if (b) throw new Error(name + ' seed ' + (1000 + i) + ' bad ' + b + ' age ' + s.age);
+      }
+      res.push(s.final); grades[s.final.grade.title] = (grades[s.final.grade.title] || 0) + 1;
     }
-    res.push(s.final); grades[s.final.grade.title]=(grades[s.final.grade.title]||0)+1;
+    out[name] = {
+      nw: Math.round(med(res.map((f) => f.netWorthReal))),
+      cov: +med(res.map((f) => f.coverage)).toFixed(4),
+      happy: +med(res.map((f) => f.avgHappy)).toFixed(2),
+      twin: Math.round(med(res.map((f) => f.twinReal))),
+      pi: +med(res.map((f) => f.priceIndex)).toFixed(4),
+      sum: res.reduce((a, f) => a + Math.round(f.netWorthReal), 0),
+      grades,
+    };
   }
-  const med=a=>{a=[...a].sort((x,y)=>x-y);return a[a.length>>1]};
-  console.log(name.padEnd(9),'median NW real',Math.round(med(res.map(f=>f.netWorthReal))/1e3)+'k','cov',med(res.map(f=>f.coverage)).toFixed(2),'happy',med(res.map(f=>f.avgHappy)).toFixed(0),'twin',Math.round(med(res.map(f=>f.twinReal))/1e3)+'k','PI',med(res.map(f=>f.priceIndex)).toFixed(1));
-  console.log('   ',JSON.stringify(grades));
+  return out;
 }
+
+function legacyMain() {
+  const got = runLegacy();
+  let fails = 0;
+  for (const [name, r] of Object.entries(got)) {
+    console.log(name.padEnd(9), 'median NW real', Math.round(r.nw / 1e3) + 'k', 'cov', r.cov.toFixed(2), 'happy', r.happy.toFixed(0),
+      'twin', Math.round(r.twin / 1e3) + 'k', 'PI', r.pi.toFixed(1));
+    console.log('   ', JSON.stringify(r.grades));
+    const exp = LEGACY_EXPECTED[name];
+    if (!exp) { console.log('    нет записанной таблицы:', JSON.stringify(r)); fails++; continue; }
+    for (const k of ['nw', 'cov', 'happy', 'twin', 'pi', 'sum']) {
+      if (r[k] !== exp[k]) { console.log(`    РАСХОЖДЕНИЕ ${k}: ожидалось ${exp[k]}, получено ${r[k]}`); fails++; }
+    }
+    const keys = new Set([...Object.keys(exp.grades), ...Object.keys(r.grades)]);
+    for (const g of keys) {
+      if ((exp.grades[g] || 0) !== (r.grades[g] || 0)) { console.log(`    РАСХОЖДЕНИЕ звание «${g}»: ожидалось ${exp.grades[g] || 0}, получено ${r.grades[g] || 0}`); fails++; }
+    }
+  }
+  console.log(fails ? `\nLEGACY FAIL: ${fails} расхождений с v1` : '\nLEGACY PASS: совпадает с v1');
+  process.exit(fails ? 1 : 0);
+}
+
+// ---------- Обычный прогон: страны × сценарии × боты ----------
+const D = globalThis.GameData;
+const COUNTRY_IDS = Object.keys(D.COUNTRIES);
+const START_IDS = Object.keys(D.STARTS);
+const BAD = new Set(D.BAD_REGIMES);
+// Целевые коридоры критерия 5 (доля плохих лет, средняя плохая полоса в годах), допуск ±30%
+const TARGETS = { stable: { bad: 0.08, streak: 1.2 }, commodity: { bad: 0.35, streak: 3.5 }, chronic: { bad: 0.80, streak: 10 } };
+const TOL = 0.3;
+const MIN_CHRONIC_COVERAGE = 0.7;
+const MIN_START_COVERAGE = 0.5;   // критерий 6: сценарий проходим
+const MAX_TWO_DIVORCES = 0.05;    // критерий 8: нет спирали «развод → стресс → развод»
+
+// Проверка данных стран с режимами. Возвращает список ошибок «страна, строка: что не так».
+function validateCountries() {
+  const errs = [];
+  const EPS = 1e-9;
+  const sum = (row) => Object.values(row).reduce((a, x) => a + x, 0);
+  for (const [cid, K] of Object.entries(D.COUNTRIES)) {
+    if (K.classic) continue;
+    const own = new Set(K.regimes || []);
+    const known = (rid, where) => {
+      if (!D.REGIMES[rid]) errs.push(`${cid}, ${where}: режима «${rid}» нет в данных`);
+      else if (!own.has(rid)) errs.push(`${cid}, ${where}: режим «${rid}» не входит в набор режимов страны`);
+    };
+    if (!own.size) errs.push(`${cid}: пустой набор режимов`);
+    for (const rid of own) {
+      if (!D.REGIMES[rid]) errs.push(`${cid}, regimes: режима «${rid}» нет в данных`);
+      if (!K.matrix || !K.matrix[rid]) errs.push(`${cid}, matrix: нет строки ${rid}`);
+      if (!K.duration || !K.duration[rid]) errs.push(`${cid}, duration: нет длительности ${rid}`);
+    }
+    const st = K.start || {};
+    Object.keys(st).forEach((rid) => known(rid, 'start'));
+    if (Math.abs(sum(st) - 1) > EPS) errs.push(`${cid}, start: сумма ${sum(st)} вместо 1`);
+    for (const [rid, row] of Object.entries(K.matrix || {})) {
+      known(rid, 'matrix');
+      for (const to of Object.keys(row)) {
+        if (to === rid) errs.push(`${cid}, ${rid}: переход режима в себя`);
+        else known(to, `строка ${rid}`);
+      }
+      if (Math.abs(sum(row) - 1) > EPS) errs.push(`${cid}, ${rid}: сумма строки ${sum(row)} вместо 1`);
+    }
+    Object.keys(K.duration || {}).forEach((rid) => known(rid, 'duration'));
+  }
+  return errs;
+}
+
+// Проверка целостности после каждого года
+function integrity(s) {
+  for (const k of ['cash', 'deposit', 'stocks', 'card', 'salary', 'happiness', 'priceIndex']) if (!Number.isFinite(s[k])) return k + '=' + s[k];
+  for (const l of s.loans) if (!Number.isFinite(l.balance)) return 'loan «' + l.name + '»=' + l.balance;
+  if (s.home && !Number.isFinite(s.home.value)) return 'home=' + s.home.value;
+  if (s.partner && !Number.isFinite(s.partner.salary)) return 'partner.salary=' + s.partner.salary;
+  // полная семья: потоки домохозяйства и шансы детей
+  if (s.household) {
+    for (const f of s.household.flows) if (!Number.isFinite(f.amount)) return 'flow «' + f.label + '»=' + f.amount;
+    for (let i = 0; i < s.kids.length; i++) if (!Number.isFinite(s.kids[i].chance)) return 'kids[' + i + '].chance=' + s.kids[i].chance;
+    // брак: крепость 0–100, личная доля и счётчики заработанного конечны
+    const p = s.partner;
+    if (p && p.bond != null) {
+      if (!Number.isFinite(p.bond) || p.bond < 0 || p.bond > 100) return 'partner.bond=' + p.bond;
+      if (!Number.isFinite(p.personal)) return 'partner.personal=' + p.personal;
+      if (!Number.isFinite(p.earned.self) || !Number.isFinite(p.earned.partner)) return 'partner.earned=' + JSON.stringify(p.earned);
+    }
+  }
+  if (s.cash < -1) return 'cash<0 (' + s.cash + ')';
+  return null;
+}
+
+// Экран «Домохозяйство» сходится с бюджетом года (только полная семья): «Остаётся» = баланс, суммы строк дохода,
+// статей и подстрок детей — с точностью до 1 ₽ на слагаемую строку (округление), без NaN в суммах и долях
+function screenCheck(s) {
+  const h = E.householdScreen(s);
+  if (!h) return null;
+  const b = E.budget(s);
+  const sum = (rows) => rows.reduce((a, r) => a + r.year, 0);
+  const all = [...h.income.rows, ...h.spend.rows, ...h.spend.rows.flatMap((r) => r.sub)];
+  for (const r of all) if (!Number.isFinite(r.year) || !Number.isFinite(r.month)) return `экран: строка «${r.label}» = ${r.year} / ${r.month} в месяц`;
+  for (const r of h.spend.rows) if (r.share !== null && !Number.isFinite(r.share)) return `экран: доля «${r.label}» = ${r.share}`;
+  if (h.left.year !== b.balance) return `экран: «Остаётся» ${h.left.year} ≠ баланс бюджета ${b.balance}`;
+  const near = (rows, total) => Math.abs(sum(rows) - total) <= rows.length;
+  if (!near(h.income.rows, b.income)) return `экран: строки дохода ${sum(h.income.rows)} ≠ доход ${b.income}`;
+  if (!near(h.spend.rows, b.expenses + b.loans)) return `экран: статьи ${sum(h.spend.rows)} ≠ расходы и платежи ${b.expenses + b.loans}`;
+  const kids = h.spend.rows.find((r) => r.id === 'kids');
+  if (kids && !near(kids.sub, kids.year)) return `экран: подстроки детей ${sum(kids.sub)} ≠ «Дети» ${kids.year}`;
+  return null;
+}
+
+// Общая разумная политика событий: отказ от сомнительного, без лишних трат и кредитов
+const SAFE = /Сидит партнёр|как обычно|Отказ|Пропуст|Не покуп|Положить трубку|Ничего не делать|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Пока продолжу|Понятно|Задуматься|Заплатить|Лечиться по ДМС|Платная клиника|Помочь частично|Просто расписаться|Пока подождём|Согласиться|Реструктуризация|Без договора|Продать и поделить/;
+function pickSafe(ev, prefer) {
+  const ok = (c) => !c.disabled;
+  let i = prefer ? ev.choices.findIndex((c) => ok(c) && prefer.test(c.label)) : -1;
+  if (i < 0) i = ev.choices.findIndex((c) => ok(c) && SAFE.test(c.label));
+  if (i < 0) i = ev.choices.findIndex(ok);
+  return i;
+}
+
+// Общий слой карьеры (все, кроме spender): обучение раз в 5 лет до 45, поиск работы раз в 3 года до 50.
+// Расписание по возрасту, а не по исходу: в год сокращения поиск невозможен и пропускается, а не сдвигается,
+// чтобы у всех ботов был один и тот же план карьеры.
+function career(s, ctx) {
+  const y = s.age - s.startAge;
+  if (y % E.CONFIG.courseCooldown === 0 && s.age < 45) { ctx.courses++; E.act(s, 'course'); }
+  if (y % E.CONFIG.jobCooldown === 0 && s.age < 50) { ctx.jobs++; if (s.employed >= 1) E.act(s, 'jobHunt'); }
+}
+const cushionOf = (s) => { const b = E.budget(s); return (b.expenses + b.loans) / 2; };
+function topUpCushion(s) {
+  const c = cushionOf(s);
+  if (s.deposit < c) E.act(s, 'deposit', Math.min(s.cash, c - s.deposit));
+  return c;
+}
+function investRest(s) { if (s.cash > 0) E.act(s, 'buyStocks', s.cash); }
+
+// Семейные события полной семьи: все боты решают их общей политикой (женятся при первой встрече, сидит партнёр, «как обычно»)
+const FAMILY_EVENTS = new Set(D.EVENTS.filter((e) => e.family === 'full').map((e) => e.id));
+
+// Базовые боты: различаются распоряжением деньгами; семья — по умолчанию (планы «не сейчас», траты «хорошо»)
+const BASE_BOTS = {
+  spender: {
+    desc: 'всегда «Роскошный», ничего не копит',
+    career: false,
+    event: (s, ev) => FAMILY_EVENTS.has(ev.id) ? pickSafe(ev) : ev.choices.findIndex((c) => !c.disabled),
+    year: (s) => { E.act(s, 'lifestyle', 3); },
+  },
+  cash: {
+    desc: '«Обычный», всё держит наличными',
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); },
+  },
+  saver: {
+    desc: '«Обычный», всё на вклад',
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); E.act(s, 'deposit', s.cash); },
+  },
+  investor: {
+    desc: 'подушка на вкладе, остальное в акции',
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); topUpCushion(s); investRest(s); },
+  },
+  balanced: {
+    desc: 'подушка, остальное 60/40 акции/вклад, после 50 лет 30/70',
+    year: (s) => {
+      E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash);
+      const c = topUpCushion(s);
+      const share = s.age < 50 ? 0.6 : 0.3;
+      const pool = s.stocks + Math.max(0, s.deposit - c) + s.cash;
+      const want = share * pool;
+      if (s.stocks > want && !s.macro.crisis) { E.act(s, 'sellStocks', s.stocks - want); }
+      else if (s.stocks < want) E.act(s, 'buyStocks', Math.min(s.cash, want - s.stocks));
+      if (s.cash > 0) E.act(s, 'deposit', s.cash);
+    },
+  },
+  homeowner: {
+    desc: 'копит на взнос и как можно раньше покупает квартиру, остальное на вклад',
+    prefer: /Купить квартиру/,
+    year: (s) => {
+      E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash);
+      if (!s.home) {
+        const down = Math.ceil(E.homePrice(s) * E.CONFIG.minDown / 1000) * 1000;
+        if (s.cash + s.deposit >= down) {
+          if (s.cash < down) E.act(s, 'withdraw', down - s.cash);
+          E.act(s, 'buyHome', down);
+        }
+      }
+      if (s.cash > 0) E.act(s, 'deposit', s.cash);
+    },
+  },
+  panic: {
+    desc: 'как investor, но в кризис продаёт все акции и 2 года держит деньги на вкладе',
+    prefer: /Продать все акции/,
+    year: (s, ctx) => {
+      E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash);
+      if (s.macro.crisis) ctx.outUntil = s.year + 1;
+      topUpCushion(s);
+      if (ctx.outUntil && s.year <= ctx.outUntil) { if (s.cash > 0) E.act(s, 'deposit', s.cash); return; }
+      if (ctx.outUntil) { const extra = s.deposit - cushionOf(s); if (extra > 0) E.act(s, 'withdraw', extra); ctx.outUntil = 0; }
+      investRest(s);
+    },
+  },
+};
+
+// Семейные боты: деньги как у investor, различаются только семьёй. Прогоняются только в странах с семьёй 'full'.
+const investorYear = BASE_BOTS.investor.year;
+const FAMILY_BOTS = {
+  earlyKid: {
+    desc: 'как investor; планы «готовы» с начала, после первого ребёнка «не сейчас»',
+    family: (s) => E.act(s, 'kidPlans', s.kids.length ? 'notNow' : 'ready'),
+    year: investorYear,
+  },
+  childfree: {
+    desc: 'как investor; планы всегда «не сейчас»',
+    family: (s) => E.act(s, 'kidPlans', 'notNow'),
+    year: investorYear,
+  },
+  manyKids: {
+    desc: 'как investor; планы «готовы», пока детей меньше трёх',
+    family: (s) => E.act(s, 'kidPlans', s.kids.length < 3 ? 'ready' : 'notNow'),
+    year: investorYear,
+  },
+  bestForKids: {
+    desc: 'как earlyKid, но траты на детей «всё лучшее»',
+    family: (s) => { E.act(s, 'kidPlans', s.kids.length ? 'notNow' : 'ready'); E.act(s, 'kidSpend', 'best'); },
+    year: investorYear,
+  },
+  prenup: {
+    desc: 'как investor, но всегда подписывает брачный договор',
+    prefer: /Подписать договор/,
+    year: investorYear,
+  },
+};
+const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS);
+const familyFull = (country) => D.COUNTRIES[country].family === 'full';
+const botsFor = (country) => Object.keys(familyFull(country) ? BOTS : BASE_BOTS);
+
+function playGame(botName, country, start, seed) {
+  const bot = BOTS[botName];
+  const s = E.newGame(seed, { country, start, difficulty: 'novice' });
+  const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [], events: 0, familyEvents: 0, years: 0, kidHint: 0 };
+  const where = `${botName}/${country}/${start}/сид ${seed}`;
+  while (!s.over) {
+    ctx.regimes.push(s.macro.regime);
+    let guard = 0;
+    while (s.pending.length) {
+      if (guard++ > 10) throw new Error(`${where}/возраст ${s.age}: зациклились события`);
+      const ev = E.currentEvent(s);
+      const idx = bot.event ? bot.event(s, ev) : pickSafe(ev, bot.prefer);
+      ctx.events++; if (FAMILY_EVENTS.has(ev.id)) ctx.familyEvents++;
+      if (!E.resolveEvent(s, idx)) throw new Error(`${where}/возраст ${s.age}: не удалось решить событие ${ev.id}`);
+    }
+    if (bot.career !== false) career(s, ctx);
+    if (bot.family) bot.family(s);
+    bot.year(s, ctx);
+    ctx.years++;
+    const age = s.age;
+    // экран «Домохозяйство» и подсказка о детях — по бюджету, с которым проживётся этот год
+    if (s.household) {
+      const sc = screenCheck(s);
+      if (sc) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${sc}`);
+      if (E.advice(s).some((a) => a.id === 'kids')) ctx.kidHint++;
+    }
+    if (!E.endYear(s)) throw new Error(`${where}/возраст ${age}: endYear вернул null`);
+    const b = integrity(s);
+    if (b) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${b}`);
+  }
+  ctx.kids = s.kids.length;
+  return { final: s.final, ctx };
+}
+
+const fmtM = (x) => (x / 1e6).toFixed(1).replace('.', ',') + ' млн';
+const pad = (x, n) => String(x).padEnd(n);
+const lpad = (x, n) => String(x).padStart(n);
+
+function regimeStats(games) {
+  const counts = {}; let total = 0, bad = 0; const streaks = [];
+  for (const g of games) {
+    let run = 0;
+    for (const r of g.ctx.regimes) {
+      counts[r] = (counts[r] || 0) + 1; total++;
+      if (BAD.has(r)) { bad++; run++; } else { if (run) streaks.push(run); run = 0; }
+    }
+    if (run) streaks.push(run);
+  }
+  return {
+    share: Object.fromEntries(Object.entries(counts).map(([k, v]) => [k, v / total])),
+    bad: bad / total,
+    streak: streaks.length ? streaks.reduce((a, b) => a + b, 0) / streaks.length : 0,
+    pi: med(games.map((g) => g.final.priceIndex)),
+  };
+}
+
+// Прогон одного сценария в одной стране. Статистика режимов — только по «Выпускнику».
+function runCountry(country, start, runs, seed) {
+  const rows = {}; const all = [];
+  for (const name of botsFor(country)) {
+    const games = [];
+    for (let i = 0; i < runs; i++) games.push(playGame(name, country, start, seed + i));
+    const f = games.map((g) => g.final);
+    const grades = {};
+    f.forEach((x) => (grades[x.grade.title] = (grades[x.grade.title] || 0) + 1));
+    const top = Object.entries(grades).sort((a, b) => b[1] - a[1])[0];
+    rows[name] = {
+      nw: med(f.map((x) => x.netWorthReal)), p10: p10(f.map((x) => x.netWorthReal)),
+      cov: med(f.map((x) => x.coverage)), happy: med(f.map((x) => x.avgHappy)),
+      twin: f.filter((x) => x.netWorthReal >= x.twinReal).length / runs,
+      freeAges: f.map((x) => x.startCardFreeAge).filter((a) => a != null),
+      grade: `${top[0]} (${Math.round(top[1] / runs * 100)}%)`,
+      courses: games.map((g) => g.ctx.courses), jobs: games.map((g) => g.ctx.jobs),
+      kids: games.reduce((a, g) => a + g.ctx.kids, 0) / runs,
+      kidSpent: f.reduce((a, x) => a + (x.kidSpent || 0), 0) / runs,
+      kidHint: games.reduce((a, g) => a + g.ctx.kidHint, 0) / games.reduce((a, g) => a + g.ctx.years, 0),
+    };
+    // разводы: доля партий с разводом и средняя цена одного развода (в ценах старта)
+    const divs = f.flatMap((x) => x.divorces || []);
+    rows[name].divorced = f.filter((x) => x.divorces && x.divorces.length).length / runs;
+    rows[name].divorceCost = divs.length ? divs.reduce((a, d) => a + d.cost, 0) / divs.length : 0;
+    // события в год считаются по базовым ботам, чтобы семейные боты не сдвигали оценку длины хода
+    if (BASE_BOTS[name]) all.push(...games.map((g) => Object.assign(g, { bot: name })));
+  }
+  // лучший бот и критерии — только по базовым ботам
+  const best = Object.keys(BASE_BOTS).sort((a, b) => rows[b].cov - rows[a].cov)[0];
+  const years = all.reduce((a, g) => a + g.ctx.years, 0);
+  const events = { perYear: all.reduce((a, g) => a + g.ctx.events, 0) / years, family: all.reduce((a, g) => a + g.ctx.familyEvents, 0) / years };
+  const family = familyFull(country);
+  return { rows, best, runs, events, family, marriage: family ? marriageStats(all) : null,
+    regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
+}
+
+// Браки базовых ботов: квадранты (развода не было / был × капитал не ниже / ниже медианы базовых ботов), доля партий с ≥ 2 разводами —
+// по всем базовым ботам и без spender (критерий 8: у spender долг и несчастье каждый год, его спираль — урок стратегии, а не дефект механики)
+function marriageStats(games) {
+  const m = med(games.map((g) => g.final.netWorthReal));
+  const q = { keptRich: 0, keptPoor: 0, splitRich: 0, splitPoor: 0 };
+  let two = 0, divorced = 0, twoNs = 0, ns = 0;
+  for (const g of games) {
+    const x = g.final, n = (x.divorces || []).length;
+    if (n) divorced++;
+    if (n >= 2) two++;
+    if (g.bot !== 'spender') { ns++; if (n >= 2) twoNs++; }
+    const rich = x.netWorthReal >= m;
+    q[(n ? 'split' : 'kept') + (rich ? 'Rich' : 'Poor')]++;
+  }
+  return { quad: q, median: m, divorced: divorced / games.length, two: two / games.length, twoNoSpender: ns ? twoNs / ns : 0, n: games.length };
+}
+
+function printCountryHead(id) {
+  const K = D.COUNTRIES[id];
+  console.log(`\n=== ${K.name}${K.motif ? ' (' + K.motif + ')' : ''} [${id}] ===`);
+}
+
+function printCountry(id, start, r) {
+  console.log(`\n--- ${D.STARTS[start].name} [${start}], партий на бота: ${r.runs} ---`);
+  console.log(pad('бот', 10) + lpad('капитал', 11) + lpad('P10', 11) + lpad('покрытие', 10) + lpad('счастье', 9) + lpad('двойник', 9) + '  частое звание');
+  for (const [name, x] of Object.entries(r.rows)) {
+    console.log(pad(name, 10) + lpad(fmtM(x.nw), 11) + lpad(fmtM(x.p10), 11) + lpad(x.cov.toFixed(2), 10) + lpad(x.happy.toFixed(0), 9) +
+      lpad(Math.round(x.twin * 100) + '%', 9) + '  ' + x.grade);
+  }
+  console.log(`лучший бот (по медиане покрытия): ${r.best}`);
+  if (r.family) {
+    console.log('дети (среднее число / средние траты за партию, млн в ценах старта): ' +
+      Object.entries(r.rows).map(([name, x]) => `${name} ${x.kids.toFixed(1).replace('.', ',')} / ${fmtM(x.kidSpent).replace(' млн', '')}`).join(', '));
+    console.log('подсказка о детях (доля лет, семейные боты): ' +
+      Object.keys(FAMILY_BOTS).map((name) => `${name} ${Math.round(r.rows[name].kidHint * 100)}%`).join(', '));
+    console.log('развод (доля партий / средняя цена, млн в ценах старта): ' +
+      Object.entries(r.rows).map(([name, x]) => `${name} ${Math.round(x.divorced * 100)}% / ${fmtM(x.divorceCost).replace(' млн', '')}`).join(', '));
+    const mq = r.marriage, Q = mq.quad, pc = (x) => Math.round(x / mq.n * 100) + '%';
+    console.log(`браки базовых ботов (медиана капитала ${fmtM(mq.median)}): без развода и ≥ медианы ${pc(Q.keptRich)}, без развода и ниже ${pc(Q.keptPoor)}, ` +
+      `развод и ≥ медианы ${pc(Q.splitRich)}, развод и ниже ${pc(Q.splitPoor)}; с разводом ${Math.round(mq.divorced * 100)}%, ` +
+      `с двумя и больше ${(mq.two * 100).toFixed(1).replace('.', ',')}% (без spender ${(mq.twoNoSpender * 100).toFixed(1).replace('.', ',')}%)`);
+  }
+  console.log(`событий в год (базовые боты): ${r.events.perYear.toFixed(2).replace('.', ',')}` + (r.family ? `, из них семейных ${r.events.family.toFixed(2).replace('.', ',')}` : ''));
+  // «Должник»: медиана возраста, в котором бот сам закрыл стартовый долг (только по закрывшим), и доля партий без закрытия
+  if (start === 'debtor') {
+    const parts = Object.entries(r.rows).map(([name, x]) => {
+      const never = Math.round((1 - x.freeAges.length / r.runs) * 100);
+      return `${name} — ${x.freeAges.length ? med(x.freeAges) : 'нет'} (без закрытия ${never}%)`;
+    });
+    console.log(`стартовый долг закрыт (медиана возраста): ${parts.join(', ')}`);
+  }
+  if (r.regimes) {
+    const g = r.regimes;
+    const share = Object.entries(g.share).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${D.REGIMES[k].name} ${(v * 100).toFixed(0)}%`).join(', ');
+    console.log(`режимы: ${share}`);
+    console.log(`плохие годы: ${(g.bad * 100).toFixed(0)}%, средняя плохая полоса ${g.streak.toFixed(1)} г., медианный рост цен ×${g.pi < 100 ? g.pi.toFixed(1) : Math.round(g.pi)}`);
+  }
+}
+
+// res[страна][сценарий]. Критерии 1–5 — по «Выпускнику», 6 — по остальным сценариям.
+function criteria(all) {
+  const res = Object.fromEntries(COUNTRY_IDS.map((c) => [c, all[c].graduate]));
+  const out = [];
+  const add = (name, pass, detail) => out.push({ name, pass, detail });
+  const regimeIds = COUNTRY_IDS.filter((c) => !D.COUNTRIES[c].classic);
+  const bests = regimeIds.map((c) => res[c].best);
+  add('1. лучший бот зависит от страны', new Set(bests).size > 1, regimeIds.map((c, i) => `${c}: ${bests[i]}`).join(', '));
+  add('2. медиана капитала spender < 0 везде', COUNTRY_IDS.every((c) => res[c].rows.spender.nw < 0),
+    COUNTRY_IDS.map((c) => `${c}: ${fmtM(res[c].rows.spender.nw)}`).join(', '));
+  add('3. panic беднее investor везде', COUNTRY_IDS.every((c) => res[c].rows.panic.nw < res[c].rows.investor.nw),
+    COUNTRY_IDS.map((c) => `${c}: ${fmtM(res[c].rows.panic.nw)} < ${fmtM(res[c].rows.investor.nw)}`).join(', '));
+  const ch = res.chronic.rows[res.chronic.best].cov;
+  add(`4. в chronic покрытие лучшего бота ≥ ${MIN_CHRONIC_COVERAGE}`, ch >= MIN_CHRONIC_COVERAGE, `${res.chronic.best}: ${ch.toFixed(2)}`);
+  const inBand = (v, t) => v >= t * (1 - TOL) && v <= t * (1 + TOL);
+  add('5. плохие годы и полосы в коридорах ±30%', regimeIds.every((c) => inBand(res[c].regimes.bad, TARGETS[c].bad) && inBand(res[c].regimes.streak, TARGETS[c].streak)),
+    regimeIds.map((c) => `${c}: ${(res[c].regimes.bad * 100).toFixed(0)}% (цель ${TARGETS[c].bad * 100}%), ${res[c].regimes.streak.toFixed(1)} г. (цель ${TARGETS[c].streak})`).join('; '));
+  const cells = [];
+  for (const st of START_IDS.filter((x) => x !== 'graduate')) {
+    for (const c of COUNTRY_IDS) {
+      const r = all[c][st];
+      cells.push({ c, st, best: r.best, cov: r.rows[r.best].cov });
+    }
+  }
+  const bad6 = cells.filter((x) => x.cov < MIN_START_COVERAGE);
+  add(`6. каждый сценарий проходим: покрытие лучшего бота ≥ ${MIN_START_COVERAGE}`, bad6.length === 0,
+    (bad6.length ? 'не проходимы: ' + bad6.map((x) => `${D.COUNTRIES[x.c].name} + ${D.STARTS[x.st].name} (${x.best}: ${x.cov.toFixed(2)})`).join(', ') + '; все: ' : '') +
+    cells.map((x) => `${x.c}/${x.st}: ${x.best} ${x.cov.toFixed(2)}`).join(', '));
+  // 7–8: браки базовых ботов в странах с полной семьёй, «Выпускник»
+  const famIds = COUNTRY_IDS.filter((c) => familyFull(c));
+  const QN = { keptRich: 'без развода, ≥ медианы', keptPoor: 'без развода, ниже медианы', splitRich: 'развод, ≥ медианы', splitPoor: 'развод, ниже медианы' };
+  const empty = famIds.flatMap((c) => Object.keys(QN).filter((k) => res[c].marriage.quad[k] === 0).map((k) => `${D.COUNTRIES[c].name}: ${QN[k]}`));
+  add('7. в странах с полной семьёй непусты все четыре квадранта браков', empty.length === 0,
+    (empty.length ? 'пустые: ' + empty.join(', ') + '; ' : '') + famIds.map((c) => `${c}: ` + Object.keys(QN).map((k) => res[c].marriage.quad[k]).join('/')).join(', '));
+  add(`8. партий с двумя разводами и больше ≤ ${MAX_TWO_DIVORCES * 100}% (базовые боты без spender)`, famIds.every((c) => res[c].marriage.twoNoSpender <= MAX_TWO_DIVORCES),
+    famIds.map((c) => `${c}: ${(res[c].marriage.twoNoSpender * 100).toFixed(1)}% (со spender ${(res[c].marriage.two * 100).toFixed(1)}%)`).join(', '));
+  return out;
+}
+
+function main(o) {
+  const errs = validateCountries();
+  if (errs.length) { console.error('Ошибка в данных стран:\n  ' + errs.join('\n  ')); process.exit(2); }
+  const ids = o.country === 'all' ? COUNTRY_IDS : [o.country];
+  for (const c of ids) if (!D.COUNTRIES[c]) { console.error('Неизвестная страна: ' + c + ' (есть: ' + COUNTRY_IDS.join(', ') + ')'); process.exit(2); }
+  const starts = o.start === 'all' ? START_IDS : [o.start];
+  for (const st of starts) if (!D.STARTS[st]) { console.error('Неизвестный сценарий: ' + st + ' (есть: ' + START_IDS.join(', ') + ')'); process.exit(2); }
+  console.log(`Боты: ${Object.keys(BASE_BOTS).length} базовых + ${Object.keys(FAMILY_BOTS).length} семейных (только в странах с полной семьёй), партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
+  const res = {};
+  for (const c of ids) {
+    printCountryHead(c);
+    res[c] = {};
+    for (const st of starts) { res[c][st] = runCountry(c, st, o.runs, o.seed); printCountry(c, st, res[c][st]); }
+  }
+  if (o.country !== 'all' || o.start !== 'all') { console.log('\nКритерии баланса проверяются только при прогоне по всем странам и всем сценариям.'); return 0; }
+  console.log('\n=== Критерии баланса ===');
+  const cr = criteria(res);
+  for (const x of cr) console.log(`${x.pass ? 'PASS' : 'FAIL'}  ${x.name}\n      ${x.detail}`);
+  const failed = cr.filter((x) => !x.pass).length;
+  console.log(failed ? `\nFAIL: не выполнено критериев — ${failed}` : '\nPASS: все критерии выполнены');
+  return failed ? 1 : 0;
+}
+
+// ---------- Точка входа ----------
+if (require.main === module) {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.legacy) {
+    const errs = validateCountries();
+    if (errs.length) { console.error('Ошибка в данных стран:\n  ' + errs.join('\n  ')); process.exit(2); }
+    legacyMain();
+  }
+  else {
+    try { process.exitCode = main(opts); }
+    catch (e) { console.error('\nОШИБКА: ' + e.message); process.exit(1); }
+  }
+}
+
+module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, playGame, integrity, screenCheck, runCountry, criteria, printCountry, validateCountries };

@@ -5,7 +5,7 @@
   if (!root.GameData && typeof require === 'function') require('./data.js');
   const D = root.GameData;
   const C = D.CONFIG;
-  const { money, pct } = D.fmt;
+  const { money, pct, yearsWord } = D.fmt;
 
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const round = (x) => Math.round(x);
@@ -31,26 +31,69 @@
   }
 
   // ---------- Новая игра ----------
-  function newGame(seed) {
+  const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+  const countryOf = (s) => D.COUNTRIES[s.country] || D.COUNTRIES.classic;
+  const difficultyById = (id) => D.DIFFICULTIES.find((d) => d.id === id);
+  const levelOf = (s) => (difficultyById(s.difficulty) || D.DIFFICULTIES[0]).level;
+  const levelName = (level) => (D.DIFFICULTIES.find((d) => d.level === level) || {}).name || String(level);
+  // Число ходов партии: от возраста старта до пенсии
+  const gameYears = (s) => s.endAge - s.startAge;
+  // Режим семьи страны: 'full' — домохозяйство, 'v1' — свадьба и дети как в первой версии
+  const familyFull = (s) => countryOf(s).family === 'full';
+  const F = C.family;
+
+  // opts: { country, start, difficulty }; неизвестное или недоступное — значение по умолчанию
+  function newGame(seed, opts) {
     if (seed == null) seed = (Math.random() * 2147483647) | 0;
+    opts = opts || {};
+    const countryId = has(D.COUNTRIES, opts.country) ? opts.country : 'classic';
+    const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
+    const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 1, seed, rng: seed,
-      year: 1, age: C.startAge, over: false,
+      version: 6, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
       lifestyle: 1, prevLifestyle: 1, lifestyleBoost: 0,
       home: null, rentMult: 1, loans: [], card: 0, insurance: false, nextLoanId: 1,
       happiness: 60, priceIndex: 1, houseIndex: 1,
-      macro: null, prevMacro: null, rebound: 0, lastCrisis: -10,
+      macro: null, prevMacro: null, rebound: 0, reboundBonus: 0, lastCrisis: -10,
       cooldowns: { course: 0, job: 0 }, courseBoost: 0,
       used: [], lastEvent: null, flags: {}, extraIncome: 0,
       pending: [], params: {},
-      stats: { cardYears: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0 },
+      stats: { cardYears: 0, cardRateSum: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0,
+        regimeYears: {}, realDeposit: 1, realStock: 1 },
       twin: 0, history: [], log: [], final: null,
     };
+    const K = countryOf(s);
+    // домохозяйство и статистика детей — только в полной семье; в «Обычной» форма как в v1, кроме детей-объектов
+    if (K.family === 'full') {
+      // брак: marriages — номер последнего брака, exes — бывшие партнёры (для алиментов), heavyUntil — кулдаун тяжёлых ударов,
+      // divorces — для итогов, split — план опеки года развода
+      s.household = { kidSpend: 'good', kidPlans: 'notNow', flows: [], suitor: null,
+        marriages: 0, exes: [], heavyUntil: 0, divorces: [], split: null };
+      Object.assign(s.stats, { kidSpent: 0, kidSpentEarly: 0, kidEarlyIndex: 0, kidLostIncome: 0, alimonyPaid: 0, alimonyGot: 0 });
+    } else s.household = null;
+    // первый режим — только в стране с режимами: в «Обычной» RNG тратится ровно как в v1
+    if (!K.classic) {
+      const id = pickWeighted(s, K.start);
+      s.regime = { id, year: 0, left: regimeDuration(s, K, id) };
+    }
+    // стартовый пакет сценария; у «Выпускника» крючков нет, и RNG тратится как в v1
+    if (start.init) start.init(s, api(s));
+    s.startAge = s.age;
+    log(s, start.intro(s), 'info');
     s.history.push(snapshot(s));
-    log(s, 'Тебе 22 года. Первая работа, съёмная квартира и 60 тыс ₽ на счёте. Вперёд!', 'info');
     startYear(s);
+    if (start.finish) {
+      start.finish(s, api(s));
+      s.history[0] = snapshot(s);
+    }
+    // двойник сценария со стартовым пакетом начинает с тем же капиталом (у «Должника» он отрицательный — с нуля)
+    if (start.init) {
+      s.twin = Math.max(0, netWorth(s));
+      s.history[0] = snapshot(s);
+    }
     return s;
   }
 
@@ -64,7 +107,8 @@
   const totalDebt = (s) => s.card + s.loans.reduce((a, l) => a + l.balance, 0);
   const assets = (s) => s.cash + s.deposit + s.stocks + (s.home ? s.home.value : 0);
   const netWorth = (s) => assets(s) - totalDebt(s);
-  const activeKids = (s) => s.kids.filter((y) => s.year - y < C.kidYears).length;
+  const kidAge = (s, k) => s.year - k.born;
+  const activeKids = (s) => s.kids.filter((k) => kidAge(s, k) < C.kidYears).length;
   const homePrice = (s) => round(C.apartmentPrice * s.houseIndex / 1000) * 1000;
 
   function snapshot(s) {
@@ -77,23 +121,81 @@
     };
   }
 
+  // ---------- Семья (режим 'full') ----------
+  // Уход за иждивенцами: занятость и множитель карьеры каждого взрослого, расход на оплачиваемый уход (в ценах старта).
+  // Для взрослого берётся самое сильное снижение по всем иждивенцам, без перемножения.
+  const NO_CARE = { self: { emp: 1, career: 1 }, partner: { emp: 1, career: 1 }, nanny: 0 };
+  function care(s) {
+    if (!familyFull(s)) return NO_CARE;
+    const r = { self: { emp: 1, career: 1 }, partner: { emp: 1, career: 1 }, nanny: 0 };
+    s.kids.forEach((k) => {
+      const age = kidAge(s, k);
+      // ребёнок у другого родителя времени игрока не требует
+      if (age < 0 || age >= F.careYears || k.livesWith === 'other') return;
+      const c = F.care[k.sitter] || F.care.partner;
+      ['self', 'partner'].forEach((who) => {
+        // нынешний партнёр не сидит с ребёнком из другого брака
+        if (!c[who] || (who === 'partner' && (!s.partner || k.marriage !== s.partner.marriage))) return;
+        r[who].emp = Math.min(r[who].emp, c[who].emp[age]);
+        r[who].career = Math.min(r[who].career, c[who].career);
+      });
+      if (c.nanny) r.nanny += c.nanny;
+    });
+    return r;
+  }
+  const spendOf = (s) => F.spend[s.household.kidSpend] || F.spend.good;
+  const stageOf = (age) => F.stages.find((st) => age >= st.from && age <= st.to) || null;
+  // Расход на ребёнка за год в ценах старта (без индекса цен); с adultAge — 0; у другого родителя — 0 в любом возрасте
+  function kidCost(s, k) {
+    const age = kidAge(s, k);
+    if (age < 0 || age >= F.adultAge || k.livesWith === 'other') return 0;
+    const mult = spendOf(s).mult;
+    if (age >= 18) return (F.uniCare[k.uni || 'none'] || 0) * mult + (k.uni === 'paid' ? F.paidUni : 0);
+    const st = stageOf(age);
+    return st.care * mult + (st.from === 3 && k.kinder === 'private' ? F.privateKinder : 0);
+  }
+  function kidStageName(k, age) {
+    if (age >= 18) return F.uniName[k.uni || 'none'];
+    const st = stageOf(age);
+    if (st.from === 3) return st.name + (k.kinder === 'private' ? ' (частный)' : '');
+    return st.name;
+  }
+  // Потоки, которые действуют в текущем году
+  const activeFlows = (s) => (s.household ? s.household.flows.filter((f) => s.year >= f.from && s.year <= f.to) : []);
+
   // Бюджет текущего года (прогноз; тот же расчёт используется в endYear)
   function budget(s) {
     const PI = s.priceIndex;
     const ls = D.LIFESTYLES[s.lifestyle];
-    const salary = s.salary * s.employed;
-    const partner = s.partner ? s.partner.salary * s.partner.employed : 0;
-    const income = salary + partner + s.extraIncome;
+    const full = familyFull(s);
+    const cr = full ? care(s) : NO_CARE;
+    // в «Обычной» формулы и порядок операций как в v1
+    const salary = full ? s.salary * s.employed * cr.self.emp : s.salary * s.employed;
+    const partner = s.partner ? (full ? s.partner.salary * s.partner.employed * cr.partner.emp : s.partner.salary * s.partner.employed) : 0;
+    const flows = full ? activeFlows(s) : [];
+    const flowsIn = flows.filter((f) => f.dir > 0).reduce((a, f) => a + f.amount * PI, 0);
+    const flowsOut = flows.filter((f) => f.dir < 0).reduce((a, f) => a + f.amount * PI, 0);
+    const income = salary + partner + s.extraIncome + flowsIn;
     const living = C.baseLiving * ls.mult * (s.partner ? C.partnerLivingMult : 1) * PI;
-    const kids = activeKids(s) * C.kidCost * PI;
+    const kids = full ? (s.kids.reduce((a, k) => a + kidCost(s, k), 0) + cr.nanny) * PI : activeKids(s) * C.kidCost * PI;
     const housing = s.home ? s.home.value * C.homeMaintenance : C.rent * ls.housing * s.rentMult * PI;
     const car = s.car ? C.carUpkeep * PI : 0;
     const insurance = s.insurance ? C.insuranceCost * PI : 0;
-    const loans = s.loans.reduce((a, l) => a + Math.min(l.payment, l.balance * (1 + l.rate)), 0);
-    const expenses = living + kids + housing + car + insurance;
-    const r = { salary, partner, extra: s.extraIncome, income, living, kids, housing, car, insurance, loans, expenses };
+    const loanPay = (l) => Math.min(l.payment, l.balance * (1 + l.rate));
+    const loans = s.loans.reduce((a, l) => a + loanPay(l), 0);
+    // платёж по ипотеке — часть loans, только для расшифровки (ни во что не складывается)
+    const mortgage = s.loans.reduce((a, l) => a + (l.kind === 'mortgage' ? loanPay(l) : 0), 0);
+    const expenses = living + kids + housing + car + insurance + flowsOut;
+    const r = { salary, partner, extra: s.extraIncome, income, living, kids, housing, car, insurance, loans, mortgage, expenses };
+    if (full) Object.assign(r, { flowsIn, flowsOut, nanny: cr.nanny * PI });
     Object.keys(r).forEach((k) => (r[k] = round(r[k])));
     r.balance = r.income - r.expenses - r.loans;
+    if (full) {
+      // расшифровка: по ребёнку, который живёт с игроком (младше adultAge), и по потоку, суммы в текущих ценах
+      r.kidList = s.kids.map((k, i) => ({ i, age: kidAge(s, k), stage: kidStageName(k, kidAge(s, k)), cost: round(kidCost(s, k) * PI) }))
+        .filter((x) => x.age >= 0 && x.age < F.adultAge && s.kids[x.i].livesWith !== 'other');
+      r.flowList = flows.map((f) => ({ label: f.label, dir: f.dir, amount: round(f.amount * PI), kid: f.kid != null ? f.kid : null }));
+    }
     return r;
   }
   const pensionOf = (s, salary) => Math.min(C.pensionRate * salary, C.pensionCap * s.priceIndex);
@@ -124,8 +226,21 @@
     return l;
   }
 
-  function marry(s) {
-    s.partner = { salary: round(s.salary * C.partnerSalaryMult), employed: 1 };
+  // salary не задана — как в v1: 0.85 зарплаты игрока
+  function marry(s, salary) {
+    s.partner = { salary: salary != null ? round(salary) : round(s.salary * C.partnerSalaryMult), employed: 1 };
+  }
+  // Зарплата партнёра при браке в полной семье: 0.6–1.1 зарплаты игрока (один rand)
+  const partnerSalary = (s) => round(s.salary * (F.partnerSalary[0] + F.partnerSalary[1] * rand(s)) / 1000) * 1000;
+  // Шансы ребёнка при рождении (один randn)
+  const kidChance = (s) => clamp(F.chanceStart.mean + F.chanceStart.sd * randn(s), F.chanceStart.min, F.chanceStart.max);
+  // Новый ребёнок-объект полной семьи; chance не задан — бросается
+  // marriage — номер брака, в котором родился ребёнок; livesWith — 'self' (с игроком) или 'other' (с другим родителем)
+  function newKid(s, o) {
+    const k = Object.assign({ born: s.year, chance: null, sitter: 'partner', kinder: null, uni: null, admitted: null, outcome: null,
+      marriage: s.partner && s.partner.marriage != null ? s.partner.marriage : null, livesWith: 'self' }, o);
+    if (k.chance == null) k.chance = kidChance(s);
+    return k;
   }
 
   function buyHome(s, down, rate) {
@@ -143,18 +258,218 @@
     return ok(`Квартира куплена за ${money(price)}!`);
   }
 
+  // Шанс рождения в этом году: 0, если нет партнёра или младшему меньше birthGap лет
+  function birthChance(s) {
+    if (!s.partner) return 0;
+    const last = s.kids[s.kids.length - 1];
+    if (last && kidAge(s, last) < F.birthGap) return 0;
+    const a = s.age;
+    const ageF = a <= F.birthFullAge ? 1
+      : a <= F.birthZeroAge ? 1 - (1 - F.birthLowF) * (a - F.birthFullAge) / (F.birthZeroAge - F.birthFullAge)
+        : F.birthLateF;
+    const base = (F.plans[s.household.kidPlans] || F.plans.notNow).birth;
+    return Math.max(F.birthFloor, base * ageF);
+  }
+  // Шанс встретить партнёра в этом году (только без партнёра)
+  function meetChance(s) {
+    const base = F.meetAges.find(([upTo]) => s.age < upTo)[1];
+    return Math.max(F.meetFloor, base * (0.7 + 0.6 * s.happiness / 100));
+  }
+  // Развилка по возрасту: первая по порядку рождения. kinder — ребёнку 3–6 лет без сада; uni — 17–22 года без решения о вузе.
+  // Ребёнку у другого родителя (и тому, кто уходит к нему по плану опеки этого года) развилки не приходят.
+  function familyFork(s) {
+    const away = new Set((s.household.split || []).filter((x) => x.to === 'other').map((x) => x.kid));
+    for (let i = 0; i < s.kids.length; i++) {
+      const k = s.kids[i], age = kidAge(s, k);
+      if (k.livesWith === 'other' || away.has(i)) continue;
+      if (!k.kinder && age >= 3 && age <= 6) return { id: 'kinder', kid: i };
+      if (!k.uni && age >= 17 && age < F.adultAge) return { id: 'uni', kid: i };
+    }
+    return null;
+  }
+  // Шанс поступить на бюджет по шансам ребёнка
+  const uniChance = (s, i) => clamp((s.kids[i].chance - F.uniBase) / F.uniSpan, F.uniMin, F.uniMax);
+
+  // ---------- Брак (режим 'full') ----------
+  const M = F.marriage;
+  const mortgageOf = (s) => s.loans.filter((l) => l.kind === 'mortgage').reduce((a, l) => a + l.balance, 0);
+  // Крепость при свадьбе (один rand)
+  const bondStart = (s) => M.bondStart[0] + M.bondStart[1] * rand(s);
+  const moodOf = (bond) => (bond >= M.moods.calm ? 'calm' : bond >= M.moods.quarrels ? 'quarrels' : 'tense');
+  const MOOD_RANK = { calm: 0, quarrels: 1, tense: 2 };
+  // Свадьба в полной семье: брак поверх marry. Слепок — личная доля (капитал без квартиры, в ценах старта),
+  // квартира до брака личная. opts.common — брак уже идёт («Поздний старт»): личной доли нет, квартира общая.
+  function wed(s, salary, bond, opts) {
+    const h = s.household;
+    marry(s, salary);
+    h.marriages++;
+    const common = !!(opts && opts.common);
+    const debt = s.home ? mortgageOf(s) : 0;
+    const homeEq = s.home ? s.home.value - debt : 0;
+    Object.assign(s.partner, {
+      bond: clamp(bond, 0, 100), mood: moodOf(bond), since: s.year, marriage: h.marriages,
+      personal: common ? 0 : (netWorth(s) - homeEq) / s.priceIndex,
+      homeDebt0: !common && s.home ? debt : null,
+      earned: { self: 0, partner: 0 }, prenup: false,
+    });
+    if (s.home && !common) s.home.personal = true;
+  }
+  // Кулдаун тяжёлых ударов: общий множитель шанса (развод; шаг 4 подключит болезнь и смерть)
+  const heavyMult = (s) => (s.household && s.year <= s.household.heavyUntil ? M.heavyMult : 1);
+  // Общий ребёнок младше glueAge, который живёт с игроком
+  const glued = (s) => s.kids.some((k) => k.marriage === s.partner.marriage && k.livesWith !== 'other' &&
+    kidAge(s, k) >= 0 && kidAge(s, k) < M.glueAge);
+  // Шанс развода в этом году: пол до множителей, поэтому шанс никогда не ноль и всегда меньше 1
+  function divorceChance(s) {
+    const p = s.partner;
+    if (!p || p.since == null || s.year <= p.since) return 0;
+    const low = Math.max(0, (M.pivot - p.bond) / M.pivot);
+    return (M.floor + M.k * low * low) * (glued(s) ? M.glue : 1) * heavyMult(s);
+  }
+  // Стресс года для брака (в конце года, до сброса занятости)
+  function marriageStress(s, m) {
+    const W = M.stress;
+    let x = 0;
+    if (s.card > 0 || s.loans.some((l) => l.kind === 'consumer')) x += W.debt;
+    if (s.employed < 1) x += W.jobless;
+    // плохой режим — удар в год входа экономики в него, а не каждый год: иначе в Хронической стране (80% плохих лет) распадается почти любой брак
+    if (m.regimeChanged && m.regime && D.BAD_REGIMES.includes(m.regime)) x += W.badRegime;
+    if (s.kids.some((k) => k.marriage === s.partner.marriage && kidAge(s, k) >= 0 && kidAge(s, k) < M.babyAge)) x += W.baby;
+    if (s.happiness < M.unhappyBelow) x += W.unhappy;
+    return x;
+  }
+  // План опеки при разводе: общие дети младше custodyAge; сидел игрок — с игроком, партнёр — с партнёром,
+  // няня или оба на неполный день — жребий 50/50 (один rand по порядку детей)
+  function custodyPlan(s) {
+    const plan = [];
+    s.kids.forEach((k, i) => {
+      const age = kidAge(s, k);
+      if (k.marriage !== s.partner.marriage || k.livesWith === 'other' || age < 0 || age >= M.custodyAge) return;
+      const to = k.sitter === 'self' ? 'self' : k.sitter === 'partner' ? 'other' : rand(s) < 0.5 ? 'self' : 'other';
+      plan.push({ kid: i, to });
+    });
+    return plan;
+  }
+  // Раздел имущества (без изменения состояния). mode: none — без общей квартиры; sell / keep / give — общая квартира.
+  // T > 0 — игрок платит партнёру, T < 0 — получает; share — сколько всего уходит партнёру (с квартирой при give)
+  function divorceQuote(s, mode) {
+    const P = s.partner, PI = s.priceIndex;
+    const sum = P.earned.self + P.earned.partner;
+    const q = P.prenup ? (sum > 0 ? P.earned.partner / sum : M.split) : M.split;
+    const debt = mortgageOf(s);
+    const personalHome = s.home && s.home.personal ? s.home.value - (P.homeDebt0 || 0) : 0;
+    const personal = P.personal * PI + personalHome;
+    const commonHome = !!(s.home && !s.home.personal);
+    const m = commonHome ? mode : 'none';
+    let common = netWorth(s) - personal, loss = 0, eq = 0;
+    if (m === 'sell') { loss = s.home.value - round(s.home.value * (1 - C.sellCost)); common -= loss; }
+    if (m === 'give') eq = s.home.value - debt;
+    const T = round(q * common - eq);
+    return { q, prenup: P.prenup, common: round(common), personal: round(personal), commonHome, mode: m, T, loss, eq, share: Math.max(0, T + eq) };
+  }
+  // Выплата партнёру: наличные → вклад → акции → кредит. Продажа акций мимо ACTIONS.sellStocks (не паника).
+  function payOut(s, amount) {
+    let rest = round(amount);
+    const take = (k) => { const x = Math.min(s[k], rest); s[k] -= x; rest -= x; };
+    take('cash'); take('deposit'); take('stocks');
+    if (rest > 0) addLoan(s, D.MARRIAGE_TEXT.payoutLoan, rest, s.macro.keyRate + C.mortgageSpread, M.payoutYears, 'payout');
+    return rest;
+  }
+  // Развод: раздел, квартира, юрист, счастье, кулдаун, бывший партнёр, опека по плану, алименты года.
+  function divorce(s, mode) {
+    const h = s.household, P = s.partner, PI = s.priceIndex;
+    const qt = divorceQuote(s, mode);
+    const lawyer = round(M.lawyer * PI / 1000) * 1000;
+    let net = qt.T, loan = 0;
+    if (qt.mode === 'sell' || qt.mode === 'give') {
+      // квартира и ипотека уходят с баланса; при продаже на руки выручка за вычетом ипотеки (может быть < 0)
+      const debt = mortgageOf(s);
+      if (qt.mode === 'sell') net -= round(s.home.value * (1 - C.sellCost)) - debt;
+      s.loans = s.loans.filter((l) => l.kind !== 'mortgage');
+      s.home = null;
+    }
+    // игрок платит: юрист и переезд — первыми, пока есть наличные, нехватку на долю закрывает кредит, а не кредитка;
+    // игрок получает: сначала деньги, потом юрист из них
+    if (net > 0) { pay(s, lawyer); loan = payOut(s, net); }
+    else { s.cash += -net; pay(s, lawyer); }
+    s.happiness = clamp(s.happiness + M.divorceHappy, 0, 100);
+    h.heavyUntil = s.year + M.heavyYears;
+    h.exes.push({ marriage: P.marriage, salary: P.salary / PI });
+    h.divorces.push({ age: s.age, year: s.year, marriage: P.marriage, cost: (qt.share + qt.loss + lawyer) / PI });
+    if (s.home) delete s.home.personal;
+    (h.split || []).forEach((x) => { s.kids[x.kid].livesWith = x.to; });
+    h.split = null;
+    s.partner = null;
+    h.suitor = null;
+    alimonyFlows(s, s.year);
+    return { T: qt.T, share: qt.share, loss: qt.loss, loan, lawyer, mode: qt.mode };
+  }
+  // Суд об опеке: одна плата, затем rand по каждому ребёнку. Возвращает, скольких детей суд оставил с игроком.
+  function court(s, kids, cost) {
+    pay(s, cost);
+    let won = 0;
+    kids.forEach((i) => { if (rand(s) < M.courtChance) { s.kids[i].livesWith = 'self'; won++; } });
+    const last = s.household.divorces[s.household.divorces.length - 1];
+    if (last) last.cost += cost / s.priceIndex;
+    alimonyFlows(s, s.year);
+    return won;
+  }
+  // Потоки «Алименты» на год Y: по каждому бывшему партнёру и направлению, по детям его брака младше custodyAge.
+  // Платит игрок — доля его зарплаты (в ценах старта по текущему индексу); получает — доля зарплаты бывшего партнёра при разводе.
+  function alimonyFlows(s, Y) {
+    const h = s.household;
+    h.flows = h.flows.filter((f) => !f.alimony);
+    const share = (n) => M.alimony[Math.min(n, M.alimony.length - 1)];
+    h.exes.forEach((ex) => {
+      const young = s.kids.filter((k) => k.marriage === ex.marriage && Y - k.born >= 0 && Y - k.born < M.custodyAge);
+      const nOut = young.filter((k) => k.livesWith === 'other').length, nIn = young.length - nOut;
+      const flow = (dir, amount) => h.flows.push({ label: D.MARRIAGE_TEXT.alimony, amount: round(amount), dir, from: Y, to: Y, alimony: true, kid: null });
+      if (nOut) flow(-1, share(nOut) * s.salary / s.priceIndex);
+      if (nIn) flow(1, share(nIn) * ex.salary);
+    });
+  }
+  // Наследство в браке пополняет личную долю (в ценах старта)
+  function addPersonal(s, x) {
+    if (familyFull(s) && s.partner && s.partner.personal != null) s.partner.personal += x / s.priceIndex;
+  }
+
   // API для событий
   function api(s) {
     return {
       C, D,
       r: (x) => round(x * s.priceIndex / 1000) * 1000,
       rand: () => rand(s),
+      randn: () => randn(s),
+      familyFull: () => familyFull(s),
+      partnerSalary: () => partnerSalary(s),
+      kidChance: () => kidChance(s),
+      newKid: (o) => newKid(s, o),
+      // ребёнок рождается при решении события «Пополнение»: p — параметры события, sitter — кто сидит
+      addKid: (p, sitter) => { const k = newKid(s, { chance: p.chance, sitter }); s.kids.push(k); return k; },
+      forkKid: (id) => { const f = familyFork(s); return f && f.id === id ? f.kid : -1; },
+      uniChance: (i) => uniChance(s, i),
+      spendMult: () => (s.household ? spendOf(s).mult : 1),
       pay: (x) => pay(s, x),
       gain: (x) => { s.cash += round(x); },
       happy: (d) => { s.happiness = clamp(s.happiness + d, 0, 100); },
       loan: (name, amount, rate, years, kind) => addLoan(s, name, amount, rate, years, kind || 'consumer'),
       buyHome: (down, rate) => buyHome(s, down, rate),
-      marry: () => marry(s),
+      homePrice: () => homePrice(s),
+      marry: (salary) => marry(s, salary),
+      // брак полной семьи
+      bondStart: () => bondStart(s),
+      wed: (salary, bond, opts) => wed(s, salary, bond, opts),
+      addPersonal: (x) => addPersonal(s, x),
+      divorceQuote: (mode) => divorceQuote(s, mode),
+      divorce: (mode) => divorce(s, mode),
+      custodyKids: () => (s.household.split || []).filter((x) => x.to === 'other').map((x) => x.kid),
+      court: (kids, cost) => court(s, kids, cost),
+      // поставить событие следующим в очереди года (сразу после текущего); параметры фиксируются сейчас
+      queueNext: (id, params) => {
+        const e = eventById(id);
+        s.pending.splice(1, 0, id);
+        s.params[id] = params || (e.init ? e.init(s, api(s)) : {});
+      },
       annuity,
       monthSpend: () => monthSpend(s),
       pension: () => pension(s),
@@ -165,9 +480,15 @@
 
   // ---------- Экономика года ----------
   function genMacro(s) {
+    s.prevMacro = s.macro;
+    if (countryOf(s).classic) genMacroClassic(s);
+    else genMacroRegime(s);
+  }
+
+  // Экономика v1 (страна «Обычная»). Порядок вызовов rand/randn не менять: от него зависит регрессия v1.
+  function genMacroClassic(s) {
     const M = C.macro;
-    const prev = s.macro;
-    s.prevMacro = prev;
+    const prev = s.prevMacro;
     const prevInf = prev ? prev.inflation * 100 : M.baseInflation;
     const crisis = s.year >= 3 && s.year - s.lastCrisis >= 5 && rand(s) < M.crisisChance;
     let inf = prevInf * 0.5 + M.baseInflation * 0.5 + randn(s) * 1.8;
@@ -187,26 +508,96 @@
     }
     ret = Math.max(ret, -0.5);
     const houseGrowth = crisis ? -0.05 + randn(s) * 0.03 : inf + M.realHouse + randn(s) * 0.04;
-    s.macro = { inflation: inf, keyRate, depositRate, stockReturn: ret, stockShock: shock, houseGrowth, crisis, stockLoss: 0 };
-    if (crisis) {
-      const loss = round(s.stocks * shock);
-      s.stocks += loss;
-      s.macro.stockLoss = loss;
-      log(s, `Кризис! Акции упали на ${pct(-shock, 0)}.`, 'bad');
+    s.macro = {
+      inflation: inf, keyRate, depositRate, stockReturn: ret, stockShock: shock, houseGrowth, crisis, stockLoss: 0,
+      layoffChance: crisis ? 0.25 : 0.03, wageIndex: 0.9, careerMult: 1, wageShock: crisis ? 0.03 : 0,
+      regime: null, regimeYear: 0, regimeChanged: false,
+    };
+    applyShock(s);
+  }
+
+  function applyShock(s) {
+    const m = s.macro;
+    if (!m.crisis) return;
+    const loss = round(s.stocks * m.stockShock);
+    s.stocks += loss;
+    m.stockLoss = loss;
+    log(s, `Кризис! Акции упали на ${pct(-m.stockShock, 0)}.`, 'bad');
+  }
+
+  // Выбор ключа по весам { id: вероятность }
+  function pickWeighted(s, weights) {
+    const ids = Object.keys(weights);
+    let x = rand(s);
+    for (const id of ids) { x -= weights[id]; if (x < 0) return id; }
+    return ids[ids.length - 1];
+  }
+  function regimeDuration(s, K, id) {
+    const [a, b] = K.duration[id];
+    return a + Math.floor(rand(s) * (b - a + 1));
+  }
+  // Параметры режима с поправками страны
+  function regimeParams(K, id) {
+    return Object.assign({}, D.REGIMES[id], (K.overrides && K.overrides[id]) || {});
+  }
+
+  // Экономика года в стране с режимами (полумарковская цепь)
+  function genMacroRegime(s) {
+    const K = countryOf(s);
+    const reg = s.regime;
+    let entered = reg.year === 0;
+    if (reg.left <= 0) {
+      reg.id = pickWeighted(s, K.matrix[reg.id]);
+      reg.year = 0;
+      reg.left = regimeDuration(s, K, reg.id);
+      entered = true;
     }
+    reg.year++; reg.left--;
+    s.stats.regimeYears[reg.id] = (s.stats.regimeYears[reg.id] || 0) + 1;
+
+    const R = regimeParams(K, reg.id);
+    const prev = s.prevMacro;
+    const prevInf = prev ? prev.inflation : R.infMean;
+    const inf = clamp(0.5 * prevInf + 0.5 * R.infMean + randn(s) * R.infSd, R.infMin, R.infMax);
+    const keyRate = clamp(R.keyMult * inf + R.keyPremium + (K.ratePremium || 0) + randn(s) * 0.01, R.keyMin, R.keyMax);
+    const depositRate = Math.max(0.001, keyRate - 0.015);
+
+    const crisis = entered && R.shockMax > 0;
+    let shock = 0, bonus = 0;
+    if (crisis) {
+      shock = -(R.shockMin + rand(s) * (R.shockMax - R.shockMin));
+      s.rebound = 2;
+      s.reboundBonus = R.rebound;
+      s.lastCrisis = s.year;
+    } else if (s.rebound > 0) {
+      bonus = s.reboundBonus || 0;
+      s.rebound--;
+    }
+    const ret = Math.max(-0.6, (1 + inf) * (1 + R.stockReal + randn(s) * R.stockVol + bonus) - 1);
+    const houseGrowth = (1 + inf) * (1 + R.houseReal + randn(s) * R.houseVol) - 1;
+
+    s.macro = {
+      inflation: inf, keyRate, depositRate, stockReturn: ret, stockShock: shock, houseGrowth, crisis, stockLoss: 0,
+      layoffChance: R.layoff, wageIndex: R.wageIndex, careerMult: R.careerMult, wageShock: R.wageShock,
+      regime: reg.id, regimeYear: reg.year, regimeChanged: entered,
+    };
+    applyShock(s);
   }
 
   function rollEvents(s) {
     s.pending = [];
     s.params = {};
     if (s.year === 1) return;
+    if (s.macro.regimeChanged) s.pending.push('regimeChange');
     if (s.card > Math.max(budget(s).income, C.startSalary * s.priceIndex)) s.pending.push('debtCrisis');
     if (s.macro.crisis) s.pending.push('crisis');
-    const layoffChance = s.macro.crisis ? 0.25 : 0.03;
-    if (s.employed >= 1 && rand(s) < layoffChance) s.pending.push('layoff');
+    if (s.employed >= 1 && rand(s) < s.macro.layoffChance) s.pending.push('layoff');
+    // семейные места 5–6 — только в полной семье; в «Обычной» RNG на них не тратится
+    if (familyFull(s)) familySlots(s);
     if (rand(s) < C.eventChance) {
       const g = api(s);
-      const pool = D.EVENTS.filter((e) => !e.forced && e.id !== s.lastEvent &&
+      const mode = countryOf(s).family;
+      const pool = D.EVENTS.filter((e) => !e.forced && !e.slot && (!e.family || e.family === mode) && e.id !== s.lastEvent &&
         !(e.once && s.used.includes(e.id)) && (!e.cond || e.cond(s, g)));
       const total = pool.reduce((a, e) => a + (e.weight || 1), 0);
       let x = rand(s) * total;
@@ -221,6 +612,30 @@
       const e = eventById(id);
       s.params[id] = e.init ? e.init(s, g) : {};
     });
+  }
+
+  // Место 5: развод (бросок, если брак шёл весь прошлый год), затем опека, затем рождение. Место 6: одна развилка, иначе одна возможность.
+  // Порядок вызовов RNG фиксирован: развод, жребий опеки по детям; иначе рождение, затем возможность (только если развилок нет).
+  function familySlots(s) {
+    const pd = divorceChance(s);
+    if (pd > 0 && rand(s) < pd) {
+      // в год развода рождения и возможностей нет, развилки — как обычно (кроме детей, уходящих к партнёру)
+      s.household.split = custodyPlan(s);
+      s.pending.push('divorce');
+      if (s.household.split.some((x) => x.to === 'other')) s.pending.push('custody');
+      const fork = familyFork(s);
+      if (fork) s.pending.push(fork.id);
+      return;
+    }
+    const pb = birthChance(s);
+    if (pb > 0 && rand(s) < pb) s.pending.push('birth');
+    const fork = familyFork(s);
+    if (fork) { s.pending.push(fork.id); return; }
+    if (!s.partner) {
+      if (s.household.suitor || rand(s) < meetChance(s)) s.pending.push('meet');
+    } else if (s.household.kidPlans === 'notNow' && s.age <= F.kidTalkMaxAge) {
+      if (rand(s) < F.kidTalkChance) s.pending.push('kidTalk');
+    }
   }
 
   function startYear(s) {
@@ -258,7 +673,8 @@
     if (!s.used.includes(e.id)) s.used.push(e.id);
     s.pending.shift();
     log(s, `${e.title}: ${c.label.replace(/\s*\(.*\)$/, '')}.`, 'event');
-    return { title: e.title, icon: e.icon, result, lesson: e.lesson };
+    const lesson = typeof e.lesson === 'function' ? e.lesson(s, g, p) : e.lesson;
+    return { title: e.title, icon: e.icon, result, lesson };
   }
 
   // ---------- Действия игрока ----------
@@ -305,7 +721,11 @@
       a = Math.min(round(a), s.cash, s.card);
       if (!(a > 0)) return fail(s.card <= 0 ? 'Долга по кредитке нет' : 'Нет наличных');
       s.cash -= a; s.card -= a;
-      if (s.card < 1) { s.card = 0; log(s, 'Кредитка погашена полностью!', 'good'); }
+      if (s.card < 1) {
+        s.card = 0; log(s, 'Кредитка погашена полностью!', 'good');
+        // стартовый долг «Должника» закрыт сам — впервые и до реструктуризации или банкротства
+        if (s.stats.startCard && s.stats.startCardFreeAge == null && !s.stats.startCardLost) s.stats.startCardFreeAge = s.age;
+      }
       return ok(`Погашено по кредитке: ${money(a)}`);
     },
     prepay(s, id, a) {
@@ -337,6 +757,11 @@
       if (!s.home) return fail('Квартиры нет');
       const proceeds = round(s.home.value * (1 - C.sellCost));
       const mortgage = s.loans.filter((l) => l.kind === 'mortgage').reduce((a, l) => a + l.balance, 0);
+      // личная квартира продана в браке: её личная часть переходит в личную долю деньгами
+      if (s.home.personal && s.partner && s.partner.personal != null) {
+        s.partner.personal += (proceeds - (s.partner.homeDebt0 || 0)) / s.priceIndex;
+        s.partner.homeDebt0 = null;
+      }
       s.loans = s.loans.filter((l) => l.kind !== 'mortgage');
       s.home = null;
       s.cash += proceeds;
@@ -351,7 +776,7 @@
       s.courseBoost = C.courseBoost;
       s.cooldowns.course = C.courseCooldown;
       s.happiness = clamp(s.happiness - 2, 0, 100);
-      log(s, `Записался на обучение за ${money(cost)}.`, 'info');
+      log(s, `Оплачено обучение: ${money(cost)}.`, 'info');
       return ok(`Обучение оплачено (${money(cost)}). Прибавка — в конце года.`);
     },
     jobHunt(s) {
@@ -373,6 +798,20 @@
       s.insurance = !s.insurance;
       return ok(s.insurance ? 'ДМС оформлен' : 'ДМС отключён');
     },
+    // траты на детей: base / good / best — действует на бюджет текущего года
+    kidSpend(s, level) {
+      if (!familyFull(s)) return fail(F.fullOnly);
+      if (!has(F.spend, level)) return fail('Нет такого уровня');
+      s.household.kidSpend = level;
+      return ok(`Траты на детей: ${F.spend[level].name.toLowerCase()}`);
+    },
+    // планы на детей: notNow / ready — действуют со следующего броска рождения
+    kidPlans(s, plan) {
+      if (!familyFull(s)) return fail(F.fullOnly);
+      if (!has(F.plans, plan)) return fail('Нет таких планов');
+      s.household.kidPlans = plan;
+      return ok(`Планы на детей: ${F.plans[plan].name.toLowerCase()}`);
+    },
   };
 
   function act(s, name, ...args) {
@@ -380,6 +819,8 @@
     if (s.pending.length) return fail('Сначала реши событие');
     const fn = ACTIONS[name];
     if (!fn) return fail('Неизвестное действие');
+    const need = D.ACTION_LEVELS[name] || 1;
+    if (need > levelOf(s)) return fail(`Откроется на уровне «${levelName(need)}»`);
     return fn(s, ...args);
   }
 
@@ -388,7 +829,9 @@
     let t = 50 + D.LIFESTYLES[s.lifestyle].happy + s.lifestyleBoost;
     if (s.home) t += 6;
     if (s.partner) t += 6;
-    t += Math.min(12, activeKids(s) * 4 + (s.kids.length - activeKids(s)) * 2);
+    // в полной семье ребёнок младше 18 у другого родителя даёт 2, а не 4; в «Обычной» формула v1
+    const young = s.household ? s.kids.filter((k) => kidAge(s, k) < C.kidYears && k.livesWith !== 'other').length : activeKids(s);
+    t += Math.min(12, young * 4 + (s.kids.length - young) * 2);
     const liquid = s.cash + s.deposit;
     const yearSpend = b.expenses + b.loans;
     if (liquid >= yearSpend / 2) t += 6;
@@ -397,6 +840,8 @@
     t -= Math.min(25, ratio * 25);
     if (s.card > 0) t -= 5;
     if (s.employed < 1) t -= 6;
+    // в полной семье траты на детей добавляют к счастью, пока с игроком живёт ребёнок младше 18 (декрет — не неполная занятость)
+    if (s.household && young > 0) t += spendOf(s).happy;
     return t;
   }
 
@@ -405,6 +850,11 @@
     if (s.over || s.pending.length) return null;
     const m = s.macro;
     const b = budget(s);
+    const full = familyFull(s);
+    const cr = full ? care(s) : NO_CARE;
+    const PI0 = s.priceIndex;
+    // доход, недополученный в декрете (по состоянию на момент расчёта бюджета)
+    const lost = full ? s.salary * s.employed * (1 - cr.self.emp) + (s.partner ? s.partner.salary * s.partner.employed * (1 - cr.partner.emp) : 0) : 0;
     const nw0 = netWorth(s) / s.priceIndex;
     const rep = { age: s.age, year: s.year, budget: b, macro: Object.assign({}, m), notes: [] };
 
@@ -424,7 +874,9 @@
     // кредитка
     const cardRate = m.keyRate + C.cardSpread;
     const cardInt = round(s.card * cardRate);
-    if (s.card > 0) { s.stats.cardYears++; rep.notes.push(`Проценты по кредитке: ${money(cardInt)} (${pct(cardRate)} годовых).`); }
+    if (s.card > 0) { s.stats.cardYears++; s.stats.cardRateSum += cardRate; rep.notes.push(`Проценты по кредитке: ${money(cardInt)} (${pct(cardRate)} годовых).`); }
+    // проценты, пока стартовый долг «Должника» не закрыт (в ценах старта)
+    if (s.stats.startCard && s.stats.startCardFreeAge == null) s.stats.startCardInterest += cardInt / s.priceIndex;
     s.card += cardInt;
 
     // доходы и расходы
@@ -452,6 +904,8 @@
     s.stats.interestPaid += (loanInterest + cardInt) / s.priceIndex;
     s.stats.interestEarned += depInt / s.priceIndex;
     s.stats.investGain += stockGain / s.priceIndex;
+    s.stats.realDeposit *= (1 + m.depositRate) / (1 + m.inflation);
+    s.stats.realStock *= (1 + m.stockShock) * (1 + m.stockReturn) / (1 + m.inflation);
 
     // двойник: откладывает 15% дохода в индекс
     s.twin = s.twin * (1 + m.stockShock) * (1 + m.stockReturn) + C.twinRate * b.income;
@@ -461,16 +915,23 @@
 
     // зарплата
     const career = s.age < 30 ? 0.05 : s.age < 40 ? 0.03 : s.age < 50 ? 0.015 : 0;
-    let growth = m.inflation * 0.9 + career + randn(s) * 0.02 - (m.crisis ? 0.03 : 0);
+    // в полной семье карьерную часть режет декрет (cr.*.career); в «Обычной» формула v1
+    let growth = full ? m.inflation * m.wageIndex + career * m.careerMult * cr.self.career + randn(s) * 0.02 - m.wageShock
+      : m.inflation * m.wageIndex + career * m.careerMult + randn(s) * 0.02 - m.wageShock;
     if (s.courseBoost) {
       if (rand(s) < C.courseChance) { growth += s.courseBoost; rep.notes.push('Обучение окупилось: зарплата выросла сильнее обычного.'); }
       else rep.notes.push('Обучение в этот раз не дало прибавки. Бывает.');
       s.courseBoost = 0;
     }
     const oldSalary = s.salary;
-    s.salary = Math.max(round(C.startSalary * 0.5), round(s.salary * (1 + growth)));
+    // нижний предел: в «Обычной» номинальный, как в v1; в странах с режимами — в текущих ценах
+    const floor = countryOf(s).classic ? C.startSalary * 0.5 : C.startSalary * 0.5 * s.priceIndex;
+    s.salary = Math.max(round(floor), round(s.salary * (1 + growth)));
     rep.salaryChange = s.salary / oldSalary - 1;
-    if (s.partner) s.partner.salary = round(s.partner.salary * (1 + m.inflation * 0.9 + career * 0.8 + randn(s) * 0.02));
+    if (s.partner) {
+      const pc = full ? career * 0.8 * m.careerMult * cr.partner.career : career * 0.8 * m.careerMult;
+      s.partner.salary = round(s.partner.salary * (1 + m.inflation * m.wageIndex + pc + randn(s) * 0.02));
+    }
 
     // счастье
     const diff = s.lifestyle - s.prevLifestyle;
@@ -480,6 +941,9 @@
     s.happiness = clamp(s.happiness * 0.5 + happinessTarget(s, b) * 0.5, 0, 100);
     s.stats.happinessSum += s.happiness;
     rep.happiness = s.happiness; rep.happinessChange = s.happiness - h0;
+
+    // семья: шансы детей, статистика расходов и декрета, исходы в 22 года (только в полной семье)
+    if (full) familyYear(s, b, m, PI0, lost, rep);
 
     // итоги
     rep.netWorthReal = netWorth(s) / s.priceIndex;
@@ -495,7 +959,7 @@
     s.year++; s.age++;
     s.history.push(snapshot(s));
 
-    if (s.year > C.years) {
+    if (s.age >= s.endAge) {
       s.over = true;
       s.pending = [];
       s.final = computeFinal(s);
@@ -503,6 +967,69 @@
       startYear(s);
     }
     return rep;
+  }
+
+  // Шаг 9 года в полной семье. b — бюджет года, PI0 — индекс цен, по которому он посчитан.
+  function familyYear(s, b, m, PI0, lost, rep) {
+    const h = s.household, st = s.stats, P = s.partner;
+    // заработано в браке (для брачного договора), в ценах старта
+    if (P && P.earned) { P.earned.self += b.salary / PI0; P.earned.partner += b.partner / PI0; }
+    const gain = spendOf(s).gain;
+    s.kids.forEach((k) => {
+      const age = kidAge(s, k);
+      if (age < 0 || age >= C.kidYears) return;
+      // ребёнок у другого родителя растёт как при «хорошо», ручка на него не действует
+      const away = k.livesWith === 'other';
+      const extra = !away && k.kinder === 'private' && age >= 3 && age <= 6 ? F.privateKinderGain : 0;
+      k.chance = clamp(k.chance + (away ? F.spend.good.gain : gain) + extra + F.chanceNoise * randn(s), 0, 100);
+    });
+    // крепость брака: один randn, если брак шёл весь год; смена состояния — запись в журнал
+    if (P && P.since != null && s.year > P.since) {
+      const stress = marriageStress(s, m);
+      P.bond = clamp(P.bond + M.sigma * randn(s) - stress + (stress === 0 ? M.calm : 0), 0, 100);
+      const mood = moodOf(P.bond);
+      if (mood !== P.mood) {
+        log(s, D.MARRIAGE_TEXT.moodLog[mood], MOOD_RANK[mood] > MOOD_RANK[P.mood] ? 'warn' : 'info');
+        P.mood = mood;
+      }
+    }
+    // вуз ребёнка у другого родителя решается сам: бюджет, если прошёл по шансам, иначе без вуза (один rand по порядку детей)
+    s.kids.forEach((k, i) => {
+      const age = kidAge(s, k);
+      if (k.livesWith !== 'other' || k.uni || age < 17 || age >= F.adultAge) return;
+      k.admitted = rand(s) < uniChance(s, i);
+      k.uni = k.admitted ? 'budget' : 'none';
+    });
+    // алименты года (потоки бюджета, по которому прожит год)
+    (b.flowList || []).filter((f) => f.label === D.MARRIAGE_TEXT.alimony).forEach((f) => {
+      if (f.dir < 0) st.alimonyPaid += f.amount / PI0; else st.alimonyGot += f.amount / PI0;
+    });
+    // расходы на детей года: этапы, няня и помощь взрослым детям
+    const help = (b.flowList || []).filter((f) => f.dir < 0 && f.label === F.help.label).reduce((a, f) => a + f.amount, 0);
+    const spent = b.kids + help;
+    st.kidSpent += spent / PI0;
+    const early = s.age < 30;
+    if (early) st.kidSpentEarly += spent / PI0;
+    st.kidEarlyIndex = st.kidEarlyIndex * (1 + m.stockShock) * (1 + m.stockReturn) + (early ? spent : 0);
+    st.kidLostIncome += lost / PI0;
+    // исход детства в outcomeAge
+    s.kids.forEach((k, i) => {
+      if (kidAge(s, k) !== F.outcomeAge || k.outcome) return;
+      const studied = k.uni === 'budget' || k.uni === 'paid';
+      const p = clamp(F.own + k.chance * F.ownPerChance + (studied ? F.uniBonus : 0), F.ownMin, F.ownMax);
+      const who = s.kids.length > 1 ? `Ребёнок №${i + 1}` : 'Ребёнок';
+      if (rand(s) < p) {
+        k.outcome = 'own';
+        log(s, `${who}: в ${F.outcomeAge} года стоит на ногах — своя работа и свой бюджет.`, 'good');
+      } else {
+        k.outcome = 'help';
+        h.flows.push({ label: F.help.label, amount: F.help.amount, dir: -1, from: s.year + 1, to: k.born + F.help.untilAge, kid: i });
+        log(s, `${who}: в ${F.outcomeAge} года пока не встаёт на ноги, до ${F.help.untilAge} лет нужна помощь семьи — ${money(F.help.amount * s.priceIndex)} в год.`, 'warn');
+        rep.notes.push(`${who} пока не встаёт на ноги: до ${F.help.untilAge} лет в бюджете будет строка «${F.help.label}».`);
+      }
+    });
+    // алименты на следующий год — по новой зарплате и индексу цен
+    if (h.exes.length) alimonyFlows(s, s.year + 1);
   }
 
   // ---------- Финал ----------
@@ -517,10 +1044,11 @@
     const passive = C.safeWithdrawal * Math.max(0, liquid);
     const coverage = (pens + passive) / need;
     const nw = netWorth(s);
-    const avgHappy = s.stats.happinessSum / C.years;
+    const years = gameYears(s);
+    const avgHappy = s.stats.happinessSum / years;
 
     const GRADES = [
-      { min: 1.5, title: 'Финансово свободен', icon: '🏝️', text: 'Капитал и пенсия с запасом покрывают твои расходы. Можно жить как хочется.' },
+      { min: 1.5, title: 'Финансовая свобода', icon: '🏝️', text: 'Капитал и пенсия с запасом покрывают твои расходы. Можно жить как хочется.' },
       { min: 1.0, title: 'Обеспеченная пенсия', icon: '🏡', text: 'Пенсии и дохода с капитала хватает на привычную жизнь.' },
       { min: 0.7, title: 'Скромная пенсия', icon: '🪴', text: 'На жизнь почти хватает, но придётся немного ужаться.' },
       { min: 0.4, title: 'Придётся работать дальше', icon: '🧰', text: 'Без работы доход упадёт вдвое. Выйти на пенсию в 62 не получится.' },
@@ -530,15 +1058,45 @@
     if (nw < 0) grade = { title: 'В долговой яме', icon: '⛓️', text: 'Долгов больше, чем имущества. Пенсия уйдёт на кредиторов.' };
 
     const lessons = [];
-    lessons.push(`Цены за 40 лет выросли в ${PI.toFixed(1).replace('.', ',')} раза. Стартовые ${money(C.startCash)}, пролежавшие «под матрасом», теперь стоят как ${money(C.startCash / PI)} в ценах твоей молодости.`);
+    const stash = s.start === 'graduate' ? `Стартовые ${money(C.startCash)}, пролежавшие «под матрасом»,`
+      : `${money(C.startCash)}, отложенные «под матрас» в ${s.startAge} ${yearsWord(s.startAge)},`;
+    lessons.push(`Цены за ${years} ${yearsWord(years)} выросли в ${PI.toFixed(1).replace('.', ',')} раза. ${stash} теперь стоят как ${money(C.startCash / PI)} в ценах твоей молодости.`);
     const twinReal = s.twin / PI, nwReal = nw / PI;
-    if (twinReal > nwReal) lessons.push(`«Двойник», который каждый год просто откладывал 15% дохода в индексный фонд и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
-    else lessons.push(`Ты обогнал «двойника», который откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
-    if (s.stats.interestPaid > 0) lessons.push(`Ты заплатил банкам процентов на ${money(s.stats.interestPaid)}, а получил с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
-    if (s.stats.cardYears > 0) lessons.push(`${s.stats.cardYears} г. ты жил с долгом по кредитке под 25–30% годовых. Это самый дорогой способ занимать.`);
-    else lessons.push('Ни одного года с долгом по кредитке — отлично!');
-    if (s.stats.bankrupt) lessons.push('Ты прошёл через банкротство. Долги по кредитке растут как снежный ком, если тратить больше, чем зарабатываешь.');
-    if (s.stats.panicSold > 0) lessons.push('Ты продавал акции во время кризиса. Обычно после кризиса рынок восстанавливается, и проданное в панике уже не вернуть.');
+    // двойник сценария со стартовым капиталом: history[0].twin — его сумма на старте (в ценах старта)
+    const twin0 = s.history[0] ? s.history[0].twin : 0;
+    if (twin0 > 0) {
+      if (twinReal > nwReal) lessons.push(`«Двойник», который начал с тем же капиталом (${money(twin0)}), вложил его в индексный фонд, каждый год откладывал туда 15% дохода и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
+      else lessons.push(`Ты впереди «двойника», который начал с тем же капиталом (${money(twin0)}) и откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
+    } else if (twinReal > nwReal) lessons.push(`«Двойник», который каждый год просто откладывал 15% дохода в индексный фонд и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
+    else lessons.push(`Ты впереди «двойника», который откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
+    const K = countryOf(s);
+    if (!K.classic) lessons.push(whereLesson(s, K));
+    // урок о цене детей и судьба детей — только в полной семье и только если дети были
+    let kids = null, kidSums = null;
+    if (familyFull(s) && s.kids.length > 0) {
+      const st = s.stats;
+      kidSums = { spent: st.kidSpent, early: st.kidSpentEarly, earlyIndex: st.kidEarlyIndex / PI, lost: st.kidLostIncome };
+      lessons.push(D.FAMILY_TEXT.lesson(kidSums, s.endAge));
+      // возраст в конце партии, в тот же момент, когда игроку endAge
+      kids = s.kids.map((k) => { const age = kidAge(s, k); return { age, uni: k.uni, outcome: k.outcome, text: D.FAMILY_TEXT.fate(k, age) }; });
+      lessons.push(D.FAMILY_TEXT.fates(kids.map((x) => x.text)));
+    }
+    // урок о разводе — только в полной семье и только если развод был
+    let marriage = null;
+    if (familyFull(s)) {
+      const st = s.stats;
+      marriage = { divorces: s.household.divorces.map((d) => ({ age: d.age, cost: d.cost })), alimonyPaid: st.alimonyPaid, alimonyGot: st.alimonyGot };
+      if (marriage.divorces.length) lessons.push(D.MARRIAGE_TEXT.lesson(marriage.divorces, st.alimonyPaid, st.alimonyGot));
+    }
+    if (s.stats.interestPaid > 0) lessons.push(`Банкам уплачено процентов на ${money(s.stats.interestPaid)}, а получено с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
+    if (s.stats.cardYears > 0) {
+      // в «Обычной» — текст v1; в стране с режимами — средняя фактическая ставка за годы с долгом
+      const rate = K.classic ? 'под 25–30% годовых' : `в среднем под ${Math.round(s.stats.cardRateSum / s.stats.cardYears * 100)}% годовых`;
+      lessons.push(`${s.stats.cardYears} г. жизни с долгом по кредитке${K.classic ? '' : ','} ${rate}. Это самый дорогой способ занимать.`);
+    } else lessons.push('Ни одного года с долгом по кредитке — отлично!');
+    if (s.stats.startCard) lessons.push(startDebtLesson(s));
+    if (s.stats.bankrupt) lessons.push('В жизни было банкротство. Долги по кредитке растут как снежный ком, если тратить больше, чем зарабатываешь.');
+    if (s.stats.panicSold > 0) lessons.push('Акции продавались во время кризиса. Обычно после кризиса рынок восстанавливается, и проданное в панике уже не вернуть.');
     if (s.stats.scams > 0) lessons.push(`Мошенники и пирамиды обманули тебя ${s.stats.scams} раз(а). Главный признак — обещание высокой доходности и спешка.`);
     lessons.push(avgHappy >= 65 ? `Среднее счастье ${Math.round(avgHappy)} — жизнь удалась не только в цифрах.` :
       avgHappy >= 50 ? `Среднее счастье ${Math.round(avgHappy)}. Деньги — инструмент, а не цель: баланс тоже важен.` :
@@ -547,8 +1105,39 @@
     return {
       grade, coverage, pension: pens, passive, need, netWorth: nw, netWorthReal: nwReal,
       twin: s.twin, twinReal, avgHappy, priceIndex: PI, lessons,
+      startCardFreeAge: s.stats.startCardFreeAge != null ? s.stats.startCardFreeAge : null,
+      ...(kidSums ? { kids, kidSpent: kidSums.spent, kidSpentEarly: kidSums.early, kidEarlyIndex: kidSums.earlyIndex, kidLostIncome: kidSums.lost } : {}),
+      ...(marriage || {}),
       score: round(Math.max(0, nwReal) / 10000 + avgHappy * 10),
     };
+  }
+
+  // Урок о стартовом долге «Должника»: когда закрыт сам и сколько стоил
+  function startDebtLesson(s) {
+    const st = s.stats;
+    const debt = `Стартовый долг ${money(st.startCard)} по кредитке`;
+    const interest = money(st.startCardInterest || 0);
+    if (st.startCardFreeAge == null) return `${debt} так и не погашен самостоятельно. Проценты по кредитке за партию — ${interest} в ценах старта.`;
+    const age = st.startCardFreeAge, n = age - s.startAge;
+    const when = `закрыт в ${age} ${yearsWord(age)}`;
+    if (n === 0) return `${debt} ${when}, в первый же год. Проценты по кредитке до этого — ${interest} в ценах старта.`;
+    return `${debt} ${when}: ${n} ${yearsWord(n)} свободные деньги уходили банку, а не в копилку. Проценты по кредитке до этого — ${interest} в ценах старта.`;
+  }
+
+  const times = (x) => '×' + (x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x.toFixed(2)).replace('.', ',');
+
+  // Урок о стране: страна, годы по режимам, что это значило для вклада и акций
+  function whereLesson(s, K) {
+    const ys = s.stats.regimeYears;
+    const parts = Object.keys(D.REGIMES).filter((id) => ys[id]).sort((a, b) => ys[b] - ys[a])
+      .map((id) => `${D.REGIMES[id].name} — ${ys[id]} ${yearsWord(ys[id])}`);
+    const bad = D.BAD_REGIMES.reduce((a, id) => a + (ys[id] || 0), 0);
+    const dep = s.stats.realDeposit, st = s.stats.realStock;
+    return `Жизнь прошла в стране «${K.name}» (${K.motif}): ${parts.join(', ')}. Плохих лет — ${bad} из ${gameYears(s)}. ` +
+      `За это время рубль на вкладе в реальных деньгах стал ${times(dep)}, а рубль в индексе акций — ${times(st)}. ` +
+      (st < 1 && dep < 1 ? 'Здесь и вклад, и акции проиграли инфляции — ценность лучше сохраняли реальные вещи, например своё жильё. '
+        : st > dep ? 'Здесь акции обогнали вклад. ' : 'Здесь вклад обогнал акции. ') +
+      'В другой стране и в другую эпоху могло быть иначе: лучшая стратегия зависит от того, где и когда живёшь.';
   }
 
   // ---------- Советник ----------
@@ -564,15 +1153,99 @@
     if (s.cash > monthly * 6 && s.cash > 50000) out.push({ type: 'warn', text: `${money(s.cash)} лежат наличными без процентов. Инфляция ${pct(m.inflation, 0)} съедает их. Положи на вклад (${pct(m.depositRate)}) или в акции.` });
     const expLoan = s.loans.filter((l) => l.kind !== 'mortgage').sort((a, b2) => b2.rate - a.rate)[0];
     if (expLoan && s.cash + s.deposit > monthly * 4) out.push({ type: 'warn', text: `Кредит «${expLoan.name}» под ${pct(expLoan.rate)}. Досрочное погашение — это гарантированная «доходность» ${pct(expLoan.rate)}.` });
+    // полная семья: этапы детей и няня плюс помощь взрослым детям (потоки с полем kid) больше трети дохода семьи
+    if (familyFull(s)) {
+      const kidCost = b.kids + b.flowList.filter((f) => f.dir < 0 && f.kid != null).reduce((a, f) => a + f.amount, 0);
+      if (b.income > 0 && kidCost * 3 > b.income) out.push({ id: 'kids', type: 'warn', text: D.HOUSEHOLD_TEXT.advice(kidCost / b.income) });
+    }
     if (s.stocks === 0 && s.age < 50 && s.deposit > monthly * 6) out.push({ type: 'info', text: 'Подушка уже есть. Деньги на 5+ лет можно держать в индексном фонде: в среднем он даёт больше вклада.' });
     if (s.age >= 50 && s.stocks > (s.stocks + s.deposit) * 0.7 && s.stocks > 0) out.push({ type: 'info', text: 'До пенсии меньше 12 лет, а почти всё в акциях. Кризис прямо перед пенсией будет болезненным — подумай о том, чтобы часть перевести на вклад.' });
     if (out.length === 0) out.push({ type: 'good', text: 'Финансы в порядке. Продолжай в том же духе!' });
     return out.slice(0, 3);
   }
 
+  // ---------- Карточка «Семья» ----------
+  // Готовые данные для интерфейса (режим 'full'); в 'v1' — null. Суммы в текущих ценах, за год.
+  // Пометка занятости взрослого из care: '' — полная, «в декрете», «неполный день»
+  const careNote = (c) => (c.emp >= 1 ? '' : c.emp <= 0.6 ? D.HOUSEHOLD_TEXT.notes.leave : D.HOUSEHOLD_TEXT.notes.partTime);
+  // Переключатели «Траты на детей» и «Планы на детей» (общие для карточки и экрана)
+  const spendToggle = (s) => Object.keys(F.spend).map((id) => ({ id, name: F.spend[id].name, desc: F.spend[id].desc, active: s.household.kidSpend === id }));
+  const plansToggle = (s) => Object.keys(F.plans).map((id) => ({ id, name: F.plans[id].name, active: s.household.kidPlans === id }));
+
+  // Состояние брака текстом (или null без партнёра) и число детей младше 18 у другого родителя
+  const moodText = (s) => (s.partner && s.partner.mood ? D.MARRIAGE_TEXT.mood[s.partner.mood] : null);
+  const apartKids = (s) => s.kids.filter((k) => k.livesWith === 'other' && kidAge(s, k) >= 0 && kidAge(s, k) < M.custodyAge).length;
+
+  function householdView(s) {
+    if (!familyFull(s)) return null;
+    const b = budget(s), cr = care(s);
+    const apart = apartKids(s);
+    return {
+      partner: s.partner ? { salary: s.partner.salary, income: b.partner, status: careNote(cr.partner) } : null,
+      self: { salary: s.salary, income: b.salary, status: careNote(cr.self) },
+      mood: moodText(s),
+      spend: spendToggle(s),
+      plans: plansToggle(s),
+      kids: b.kidList,
+      apart,
+      // взрослые: не в расшифровке бюджета и не дети у другого родителя младше 18
+      grown: s.kids.length - b.kidList.length - apart,
+      nanny: b.nanny,
+      flows: b.flowList,
+      kidsTotal: b.kids,
+    };
+  }
+
+  // ---------- Экран «Домохозяйство» ----------
+  // Чистое представление бюджета года (режим 'full'); в 'v1' — null. Каждая строка — годовая сумма из budget,
+  // month — она же / 12, share — доля дохода семьи. Строки с нулём не попадают. Состояние и RNG не трогаются.
+  function householdScreen(s) {
+    if (!familyFull(s)) return null;
+    const T = D.HOUSEHOLD_TEXT, L = T.rows, N = T.notes;
+    const b = budget(s), cr = care(s);
+    const mk = (id, label, note, year) => ({ id, label, note: note || '', year, month: round(year / 12) });
+    const flows = b.flowList || [];
+    const income = [
+      mk('self', L.self, careNote(cr.self), b.salary),
+      s.partner ? mk('partner', L.partner, careNote(cr.partner), b.partner) : null,
+      mk('extra', L.extra, '', b.extra),
+      ...flows.filter((f) => f.dir > 0).map((f) => mk('flow', f.label, '', f.amount)),
+    ].filter((r) => r && r.year !== 0);
+    const share = (year) => (b.income > 0 ? year / b.income : null);
+    const kids = mk('kids', L.kids, '', b.kids);
+    kids.sub = [
+      ...b.kidList.map((k) => mk('kid', T.kid(k.age), k.stage, k.cost)),
+      ...(b.nanny ? [mk('nanny', L.nanny, '', b.nanny)] : []),
+    ];
+    const housingNote = s.home ? (b.mortgage > 0 ? N.homeMortgage : N.home) : N.rent;
+    const spend = [
+      mk('living', L.living, D.LIFESTYLES[s.lifestyle].name, b.living),
+      mk('housing', L.housing, housingNote, b.housing + b.mortgage),
+      kids,
+      ...flows.filter((f) => f.dir < 0).map((f) => mk('flow', f.label, '', f.amount)),
+      mk('car', L.car, '', b.car),
+      mk('insurance', L.insurance, '', b.insurance),
+      mk('loans', L.loans, b.mortgage > 0 ? N.loans : '', b.loans - b.mortgage),
+    ].filter((r) => r.year !== 0);
+    spend.forEach((r) => { r.share = share(r.year); if (!r.sub) r.sub = []; });
+    const kidsHere = b.kidList.length;
+    const who = (s.partner ? T.couple : T.alone) + (kidsHere ? ' · ' + T.kidsCount(kidsHere) : '');
+    const spendYear = b.expenses + b.loans;
+    return {
+      head: { who, mood: moodText(s), apart: apartKids(s), age: s.age },
+      income: { rows: income, year: b.income, month: round(b.income / 12) },
+      spend: { rows: spend, year: spendYear, month: round(spendYear / 12), share: share(spendYear) },
+      left: { year: b.balance, month: round(b.balance / 12) },
+      spendToggle: spendToggle(s),
+      plansToggle: plansToggle(s),
+    };
+  }
+
   const Engine = {
-    newGame, budget, advice, act, endYear, currentEvent, resolveEvent,
+    newGame, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
     netWorth, totalDebt, consumerDebt, assets, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,
+    // чтение без изменения состояния (проверки в Node): шанс развода года, раздел, цель счастья
+    divorceChance, divorceQuote, happinessTarget: (s) => happinessTarget(s, budget(s)),
     CONFIG: C,
   };
   root.Engine = Engine;
