@@ -781,6 +781,36 @@
     },
   };
 
+  // ---------- Экран «Домохозяйство» (режим 'full') ----------
+  // Подписи строк и пометки; без рода игрока и партнёра
+  const HOUSEHOLD_TEXT = {
+    title: 'Домохозяйство',
+    more: 'Подробнее',
+    close: 'Закрыть',
+    alone: 'Без партнёра',
+    couple: 'Вы вдвоём',
+    kidsCount: (n) => `дети: ${n}`,
+    incomeH: 'Доход семьи',
+    spendH: 'Куда уходят деньги',
+    left: 'Остаётся',
+    perMonth: 'в месяц',
+    spendToggle: 'Траты на детей',
+    plansToggle: 'Планы на детей',
+    rows: {
+      self: 'Ты', partner: 'Партнёр', extra: 'Возврат долга',
+      living: 'Мы (быт)', housing: 'Жильё', kids: 'Дети', car: 'Машина', insurance: 'ДМС', loans: 'Кредиты',
+      nanny: 'Няня',
+    },
+    notes: {
+      leave: 'в декрете', partTime: 'неполный день',
+      rent: 'аренда', home: 'своя квартира', homeMortgage: 'квартира и ипотека',
+      loans: 'без ипотеки',
+    },
+    kid: (age) => `Ребёнок, ${age} ${yearsWord(age)}`,
+    // подсказка советника: share — доля расходов на детей в доходе семьи
+    advice: (share) => `На детей уходит ${pct(share, 0)} дохода семьи. Это нормально, но проверь ручку «Траты на детей» на экране «Домохозяйство»: «всё лучшее» почти не лучше «хорошо», а стоит намного дороже.`,
+  };
+
   // ---------- Словарь ----------
   const GLOSSARY = [
     { id: 'inflation', term: 'Инфляция', text: 'Рост цен. Если инфляция 6%, через год на те же деньги можно купить на 6% меньше. Деньги «под матрасом» каждый год теряют ценность.' },
@@ -807,5 +837,5 @@
     { id: 'happiness', term: 'Счастье (в игре)', text: 'Растёт от комфорта, семьи, своего жилья и спокойствия за деньги. Падает от долгов и стресса. Цель игры — не только капитал, но и хорошая жизнь.' },
   ];
 
-  root.GameData = { CONFIG, LIFESTYLES, EVENTS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, FAMILY_TEXT, fmt };
+  root.GameData = { CONFIG, LIFESTYLES, EVENTS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, FAMILY_TEXT, HOUSEHOLD_TEXT, fmt };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

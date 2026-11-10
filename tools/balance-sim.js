@@ -178,6 +178,25 @@ function integrity(s) {
   return null;
 }
 
+// Экран «Домохозяйство» сходится с бюджетом года (только полная семья): «Остаётся» = баланс, суммы строк дохода,
+// статей и подстрок детей — с точностью до 1 ₽ на слагаемую строку (округление), без NaN в суммах и долях
+function screenCheck(s) {
+  const h = E.householdScreen(s);
+  if (!h) return null;
+  const b = E.budget(s);
+  const sum = (rows) => rows.reduce((a, r) => a + r.year, 0);
+  const all = [...h.income.rows, ...h.spend.rows, ...h.spend.rows.flatMap((r) => r.sub)];
+  for (const r of all) if (!Number.isFinite(r.year) || !Number.isFinite(r.month)) return `экран: строка «${r.label}» = ${r.year} / ${r.month} в месяц`;
+  for (const r of h.spend.rows) if (r.share !== null && !Number.isFinite(r.share)) return `экран: доля «${r.label}» = ${r.share}`;
+  if (h.left.year !== b.balance) return `экран: «Остаётся» ${h.left.year} ≠ баланс бюджета ${b.balance}`;
+  const near = (rows, total) => Math.abs(sum(rows) - total) <= rows.length;
+  if (!near(h.income.rows, b.income)) return `экран: строки дохода ${sum(h.income.rows)} ≠ доход ${b.income}`;
+  if (!near(h.spend.rows, b.expenses + b.loans)) return `экран: статьи ${sum(h.spend.rows)} ≠ расходы и платежи ${b.expenses + b.loans}`;
+  const kids = h.spend.rows.find((r) => r.id === 'kids');
+  if (kids && !near(kids.sub, kids.year)) return `экран: подстроки детей ${sum(kids.sub)} ≠ «Дети» ${kids.year}`;
+  return null;
+}
+
 // Общая разумная политика событий: отказ от сомнительного, без лишних трат и кредитов
 const SAFE = /Сидит партнёр|как обычно|Отказ|Пропуст|Не покуп|Положить трубку|Ничего не делать|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Пока продолжу|Понятно|Задуматься|Заплатить|Лечиться по ДМС|Платная клиника|Помочь частично|Просто расписаться|Пока подождём|Согласиться|Реструктуризация/;
 function pickSafe(ev, prefer) {
@@ -300,7 +319,7 @@ const botsFor = (country) => Object.keys(familyFull(country) ? BOTS : BASE_BOTS)
 function playGame(botName, country, start, seed) {
   const bot = BOTS[botName];
   const s = E.newGame(seed, { country, start, difficulty: 'novice' });
-  const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [], events: 0, familyEvents: 0, years: 0 };
+  const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [], events: 0, familyEvents: 0, years: 0, kidHint: 0 };
   const where = `${botName}/${country}/${start}/сид ${seed}`;
   while (!s.over) {
     ctx.regimes.push(s.macro.regime);
@@ -317,6 +336,12 @@ function playGame(botName, country, start, seed) {
     bot.year(s, ctx);
     ctx.years++;
     const age = s.age;
+    // экран «Домохозяйство» и подсказка о детях — по бюджету, с которым проживётся этот год
+    if (s.household) {
+      const sc = screenCheck(s);
+      if (sc) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${sc}`);
+      if (E.advice(s).some((a) => a.id === 'kids')) ctx.kidHint++;
+    }
     if (!E.endYear(s)) throw new Error(`${where}/возраст ${age}: endYear вернул null`);
     const b = integrity(s);
     if (b) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${b}`);
@@ -366,6 +391,7 @@ function runCountry(country, start, runs, seed) {
       courses: games.map((g) => g.ctx.courses), jobs: games.map((g) => g.ctx.jobs),
       kids: games.reduce((a, g) => a + g.ctx.kids, 0) / runs,
       kidSpent: f.reduce((a, x) => a + (x.kidSpent || 0), 0) / runs,
+      kidHint: games.reduce((a, g) => a + g.ctx.kidHint, 0) / games.reduce((a, g) => a + g.ctx.years, 0),
     };
     // события в год считаются по базовым ботам, чтобы семейные боты не сдвигали оценку длины хода
     if (BASE_BOTS[name]) all.push(...games);
@@ -393,6 +419,8 @@ function printCountry(id, start, r) {
   if (r.family) {
     console.log('дети (среднее число / средние траты за партию, млн в ценах старта): ' +
       Object.entries(r.rows).map(([name, x]) => `${name} ${x.kids.toFixed(1).replace('.', ',')} / ${fmtM(x.kidSpent).replace(' млн', '')}`).join(', '));
+    console.log('подсказка о детях (доля лет, семейные боты): ' +
+      Object.keys(FAMILY_BOTS).map((name) => `${name} ${Math.round(r.rows[name].kidHint * 100)}%`).join(', '));
   }
   console.log(`событий в год (базовые боты): ${r.events.perYear.toFixed(2).replace('.', ',')}` + (r.family ? `, из них семейных ${r.events.family.toFixed(2).replace('.', ',')}` : ''));
   // «Должник»: медиана возраста, в котором бот сам закрыл стартовый долг (только по закрывшим), и доля партий без закрытия
@@ -479,4 +507,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, playGame, integrity, runCountry, criteria, printCountry, validateCountries };
+module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, playGame, integrity, screenCheck, runCountry, criteria, printCountry, validateCountries };
