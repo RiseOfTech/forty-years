@@ -70,6 +70,59 @@
       stockVol: 0.16,
       realHouse: 0.01,
     },
+    // Семья в режиме 'full'. Суммы — в ценах старта, умножаются на индекс цен. Числа — ориентиры для баланса.
+    family: {
+      // уровень трат на детей: mult — множитель расходов по этапам, gain — прирост шансов ребёнка в год, happy — к цели счастья
+      spend: {
+        base: { name: 'Базово', mult: 0.7, gain: 0.5, happy: 0, desc: 'Самое нужное' },
+        good: { name: 'Хорошо', mult: 1.0, gain: 1.5, happy: 1, desc: 'Кружки, отдых, репетитор при нужде' },
+        best: { name: 'Всё лучшее', mult: 1.8, gain: 1.9, happy: 2, desc: 'Лучшие кружки, школы, поездки' },
+      },
+      // планы на детей: birth — базовый шанс рождения в год при наличии партнёра
+      plans: {
+        notNow: { name: 'Не сейчас', birth: 0.03 },
+        ready: { name: 'Готовы', birth: 0.35 },
+      },
+      // этапы: возраст ребёнка from–to включительно, care — расход в год при уровне «хорошо»
+      stages: [
+        { from: 0, to: 2, care: 180000, name: 'Малыш' },
+        { from: 3, to: 6, care: 90000, name: 'Детский сад' },
+        { from: 7, to: 10, care: 150000, name: 'Начальная школа' },
+        { from: 11, to: 14, care: 190000, name: 'Школа' },
+        { from: 15, to: 17, care: 260000, name: 'Старшие классы' },
+        { from: 18, to: 22, care: 0, name: 'После школы' },
+      ],
+      // 18–22: расход при «хорошо» по выбору в развилке «Вуз» (null — пока не решено, как «без вуза»)
+      uniCare: { budget: 120000, paid: 120000, none: 60000 },
+      uniName: { budget: 'Вуз, бюджет', paid: 'Платный вуз', none: 'Без вуза' },
+      privateKinder: 210000,      // частный сад сверх государственного, без множителя
+      paidUni: 330000,            // платный вуз сверх бюджета, без множителя
+      kinderName: { public: 'гос. сад', private: 'частный сад' },
+      // уход за ребёнком 0–2 лет: emp — занятость того, кто сидит, по возрасту ребёнка; career — множитель карьерного роста
+      careYears: 3,
+      care: {
+        partner: { name: 'Сидит партнёр', partner: { emp: [0.3, 0.6, 0.6], career: 0 } },
+        self: { name: 'Сижу я', self: { emp: [0.3, 0.6, 0.6], career: 0 } },
+        nanny: { name: 'Няня', nanny: 300000 },
+        part: { name: 'Оба на неполный день', self: { emp: [0.8, 0.8, 0.8], career: 0.5 }, partner: { emp: [0.8, 0.8, 0.8], career: 0.5 } },
+      },
+      // рождение: p = max(birthFloor, plans.birth · ageF); ageF = 1 до fullAge, линейно до lowF к zeroAge, после — lateF
+      birthFloor: 0.002, birthFullAge: 35, birthZeroAge: 44, birthLowF: 0.1, birthLateF: 0.01, birthGap: 2,
+      // встреча: p = max(meetFloor, base(возраст) · (0.7 + 0.6 · счастье / 100)); meetAges — [до возраста, base]
+      meetAges: [[25, 0.12], [33, 0.22], [40, 0.12], [50, 0.06], [Infinity, 0.03]],
+      meetFloor: 0.01,
+      partnerSalary: [0.6, 0.5],  // зарплата партнёра: зарплата игрока · (0.6 + 0.5 · rand)
+      kidTalkChance: 0.15, kidTalkMaxAge: 42,
+      // шансы ребёнка: старт clamp(mean + sd · randn, min, max); каждый год 0–17 прирост gain + noise · randn
+      chanceStart: { mean: 50, sd: 12, min: 10, max: 90 }, chanceNoise: 1.5, privateKinderGain: 0.5,
+      // поступление на бюджет: clamp((chance − uniBase) / uniSpan, uniMin, uniMax)
+      uniBase: 30, uniSpan: 60, uniMin: 0.1, uniMax: 0.9,
+      // исход в outcomeAge: «стоит на ногах» с p = clamp(own + chance / 200 + (вуз ? uniBonus : 0), ownMin, ownMax)
+      outcomeAge: 22, own: 0.35, ownPerChance: 1 / 200, uniBonus: 0.1, ownMin: 0.15, ownMax: 0.92,
+      help: { label: 'Помощь взрослому ребёнку', amount: 100000, untilAge: 30 },
+      adultAge: 23,               // с этого возраста расхода на ребёнка нет
+      fullOnly: 'В этой стране семья как в первой версии',
+    },
   };
 
   // ---------- Режимы экономики ----------
@@ -145,13 +198,14 @@
   // ---------- Страны ----------
   // classic: экономика v1 без режимов. Остальные: start — стартовое распределение, duration — [мин, макс] лет,
   // matrix — вероятности переходов (без перехода в себя), ratePremium — надбавка к ключевой, overrides — замена параметров режимов.
+  // family — режим семьи: 'v1' (свадьба и дети как в первой версии) или 'full' (домохозяйство, см. CONFIG.family).
   const COUNTRIES = {
     classic: {
-      id: 'classic', name: 'Обычная (как в первой версии)', motif: '', risk: 1, classic: true,
+      id: 'classic', name: 'Обычная (как в первой версии)', motif: '', risk: 1, classic: true, family: 'v1',
       traits: ['Инфляция около 6%', 'Кризис примерно раз в 10 лет', 'После кризиса рынок отскакивает'],
     },
     stable: {
-      id: 'stable', name: 'Стабильная', motif: 'по мотивам Европы', risk: 1,
+      id: 'stable', name: 'Стабильная', motif: 'по мотивам Европы', risk: 1, family: 'full',
       traits: ['Низкая инфляция и низкие ставки', 'Кризисы редкие и короткие', 'Вклад почти не приносит дохода'],
       ratePremium: 0,
       regimes: ['growth', 'stagnation', 'recession', 'stagflation'],
@@ -170,7 +224,7 @@
       },
     },
     commodity: {
-      id: 'commodity', name: 'Сырьевая', motif: 'по мотивам России', risk: 2,
+      id: 'commodity', name: 'Сырьевая', motif: 'по мотивам России', risk: 2, family: 'full',
       traits: ['Высокие ставки по вкладам', 'Многолетние полосы застоя', 'Валютные кризисы'],
       ratePremium: 0.025,
       regimes: ['growth', 'stagnation', 'recession', 'stagflation', 'fxCrisis'],
@@ -186,7 +240,7 @@
       overrides: { growth: { infMean: 0.06 }, stagnation: { infMean: 0.04 } },
     },
     chronic: {
-      id: 'chronic', name: 'Хроническая инфляция', motif: 'по мотивам Турции и Аргентины', risk: 3,
+      id: 'chronic', name: 'Хроническая инфляция', motif: 'по мотивам Турции и Аргентины', risk: 3, family: 'full',
       traits: ['Инфляция двузначная почти всегда', 'Бывает гиперинфляция', 'Деньги на вкладе теряют ценность'],
       ratePremium: 0,
       regimes: ['growth', 'stagflation', 'fxCrisis', 'hyper', 'recession'],
@@ -207,7 +261,7 @@
   // Сценарий меняет только начальное состояние. ages — [мин, макс] возраст старта; points — пункты карточки;
   // lesson — что показывает сценарий; intro(s) — первая запись журнала.
   // init(s, g) — до экономики первого года; finish(s, g) — после genMacro первого года.
-  // g — API движка (rand, homePrice, marry, annuity, C). Суммы — в ценах старта партии.
+  // g — API движка (rand, randn, homePrice, marry, annuity, C, familyFull, partnerSalary, newKid). Суммы — в ценах старта партии.
   const STARTS = {
     graduate: {
       id: 'graduate', name: 'Выпускник', ages: [22, 22],
@@ -223,8 +277,14 @@
       init(s, g) {
         s.age = this.ages[0];
         s.salary = this.salary; s.cash = this.cash; s.deposit = this.deposit;
-        g.marry();
-        s.kids = [1 - this.kidAge];
+        if (g.familyFull()) {
+          // полная семья: зарплата партнёра по правилу брака, ребёнок ходит в гос. сад, с ним сидел партнёр
+          g.marry(g.partnerSalary());
+          s.kids = [g.newKid({ born: 1 - this.kidAge, sitter: 'partner', kinder: 'public' })];
+        } else {
+          g.marry();
+          s.kids = [{ born: 1 - this.kidAge }];
+        }
         const price = g.homePrice();
         s.home = { value: price, bought: price, age: s.age };
       },
@@ -288,6 +348,8 @@
   // text(s, g, p), choices(s, g, p) -> [{label, note?, disabled?, run(s, g, p) -> string}]
   // g — API движка (pay, gain, happy, loan, r, rand, money...)
   // p — параметры, зафиксированные в момент выпадения события (init)
+  // family: 'v1' | 'full' — событие только для этого режима семьи (нет поля — для обоих);
+  // slot: 5 | 6 — семейное место в очереди года (такие события не попадают в пул случайных)
   const EVENTS = [
     {
       id: 'regimeChange', forced: true, icon: '🌦️', title: 'Экономика меняется',
@@ -530,7 +592,7 @@
       lesson: 'С возрастом появляются обязательства перед близкими. Это ещё одна причина держать подушку безопасности: она позволяет помочь, не влезая в долги.',
     },
     {
-      id: 'wedding', icon: '💍', title: 'Свадьба!', weight: 4, once: true,
+      id: 'wedding', icon: '💍', title: 'Свадьба!', weight: 4, once: true, family: 'v1',
       cond: (s) => !s.partner && s.age >= 24 && s.age <= 40,
       text: () => 'Ты встречаешь своего человека, и вы решаете пожениться. Как отметить?',
       choices: (s, g) => [
@@ -541,12 +603,12 @@
       lesson: 'Вдвоём жить дешевле, чем поодиночке: общее жильё и быт дают расходы примерно ×1.6, а не ×2. Но о деньгах нужно договариваться: общие цели, кто за что платит, сколько откладываете. Свадьба в кредит — частый способ начать семейную жизнь с долга.',
     },
     {
-      id: 'kid', icon: '👶', title: 'Задумались о ребёнке', weight: 4,
-      cond: (s) => s.partner && s.kids.length < 3 && s.age <= 44 && (s.kids.length === 0 || s.year - s.kids[s.kids.length - 1] >= 2),
+      id: 'kid', icon: '👶', title: 'Задумались о ребёнке', weight: 4, family: 'v1',
+      cond: (s) => s.partner && s.kids.length < 3 && s.age <= 44 && (s.kids.length === 0 || s.year - s.kids[s.kids.length - 1].born >= 2),
       text: (s, g) => `Вы обсуждаете пополнение в семье. Ребёнок — это около ${money(g.r(150000))} в год расходов на 18 лет, и в первый год партнёр почти не будет работать.`,
       choices: () => [
         { label: 'Да, пора!', run: (s, g) => {
-          s.kids.push(s.year); if (s.partner) s.partner.employed = Math.min(s.partner.employed, 0.3); g.happy(8);
+          s.kids.push({ born: s.year }); if (s.partner) s.partner.employed = Math.min(s.partner.employed, 0.3); g.happy(8);
           return 'В семье пополнение! Бессонные ночи и много счастья.';
         } },
         { label: 'Пока подождём', run: () => 'Вы решили вернуться к этому разговору позже.' },
@@ -615,7 +677,109 @@
       ],
       lesson: '**Правило 4%:** с капитала можно снимать около 4% в год почти без риска его проесть. Значит, на каждые 100 тыс ₽ годовых расходов на пенсии нужно около 2,5 млн ₽ капитала (×25). Чем раньше начать откладывать, тем больше работает сложный процент.',
     },
+
+    // ---------- Семья в режиме 'full' (места 5–6 очереди года) ----------
+    {
+      id: 'birth', family: 'full', slot: 5, icon: '👶', title: 'Пополнение в семье',
+      init: (s, g) => ({ chance: g.kidChance(), planned: s.household.kidPlans === 'ready' }),
+      text: (s, g, p) => (p.planned ? 'В семье пополнение — долгожданный ребёнок! ' : 'Неожиданная новость: в семье будет ребёнок. Его не планировали, но жизнь решила по-своему. ') +
+        `Первые 3 года малыш требует времени или денег, и расходы на него — около ${money(g.r(CONFIG.family.stages[0].care * g.spendMult()))} в год. Кто будет сидеть с ребёнком?`,
+      choices: (s, g) => [
+        { label: 'Сидит партнёр', note: 'Доход партнёра: 30% в первый год и 60% ещё два года, карьера партнёра на паузе', run: (s, g, p) => { g.addKid(p, 'partner'); g.happy(8); return 'Партнёр берёт декрет. Семейный доход на три года ниже, зато ребёнок дома.'; } },
+        { label: 'Сижу я', note: 'Твой доход: 30% в первый год и 60% ещё два года, твоя карьера на паузе', run: (s, g, p) => { g.addKid(p, 'self'); g.happy(8); return 'Ты берёшь декрет. Три года зарплата меньше, а карьера стоит на месте.'; } },
+        { label: `Няня (${money(g.r(CONFIG.family.care.nanny.nanny))} в год)`, note: 'Оба работаете полностью, но 3 года платите няне', run: (s, g, p) => { g.addKid(p, 'nanny'); g.happy(6); return 'С малышом сидит няня. Карьеры не страдают, но три года это заметная строка расходов.'; } },
+        { label: 'Оба на неполный день', note: 'Доход обоих 80% на 3 года, карьера вдвое медленнее', run: (s, g, p) => { g.addKid(p, 'part'); g.happy(8); return 'Вы делите заботу пополам: оба работаете меньше, и оба чаще дома.'; } },
+      ],
+      lesson: 'Ребёнок — главная статья расходов семьи на двадцать с лишним лет. Дороже всего в первые годы обходятся не вещи, а потерянный доход того, кто сидит с малышом, и пауза в карьере. Чем раньше появляется ребёнок, тем больше эти траты отнимают у капитала, который мог бы расти десятилетиями.',
+    },
+    {
+      id: 'kinder', family: 'full', slot: 6, icon: '🧸', title: 'Детский сад',
+      init: (s, g) => ({ kid: g.forkKid('kinder') }),
+      text: (s, g, p) => `${kidWho(s, p.kid)} исполнилось 3 года — пора в детский сад. Государственный не стоит ничего сверх обычных трат, частный — ещё ${money(g.r(CONFIG.family.privateKinder))} в год до школы.`,
+      choices: (s, g) => [
+        { label: 'Государственный сад (как обычно)', run: (s, g, p) => { s.kids[p.kid].kinder = 'public'; return 'Обычный районный сад: воспитатели, друзья, каша по утрам.'; } },
+        { label: `Частный сад (+${money(g.r(CONFIG.family.privateKinder))} в год)`, run: (s, g, p) => { s.kids[p.kid].kinder = 'private'; g.happy(1); return 'Маленькие группы и английский с трёх лет. И новая крупная строка в бюджете.'; } },
+      ],
+      lesson: 'Дорогой сад даёт ребёнку немного больше обычного, но намного меньше, чем стоит. Главное в эти годы — внимание взрослых, а не цена садика. Разница за четыре года — это первый взнос за машину или хороший старт для накоплений на вуз.',
+    },
+    {
+      id: 'uni', family: 'full', slot: 6, icon: '🎓', title: 'Вуз',
+      init: (s, g) => { const kid = g.forkKid('uni'); return { kid, admitted: g.rand() < g.uniChance(kid) }; },
+      text: (s, g, p) => p.admitted
+        ? `${kidWho(s, p.kid, true)} заканчивает школу и проходит на бюджетное место в вузе! Учёба бесплатная, на жизнь студента нужно около ${money(g.r(CONFIG.family.uniCare.budget * g.spendMult()))} в год до 22 лет.`
+        : `${kidWho(s, p.kid, true)} заканчивает школу, но на бюджетное место баллов не хватает. Платный вуз — ещё ${money(g.r(CONFIG.family.paidUni))} в год сверх обычных трат на 5 лет. Можно и не идти в вуз: работать или учиться ремеслу.`,
+      choices: (s, g, p) => p.admitted ? [
+        { label: 'Бюджет (как обычно)', run: (s, g, p) => { const k = s.kids[p.kid]; k.uni = 'budget'; k.admitted = true; g.happy(3); return 'Студенческий билет и бесплатная учёба. Повод для гордости всей семьи.'; } },
+        { label: 'Не идти в вуз', run: (s, g, p) => { const k = s.kids[p.kid]; k.uni = 'none'; k.admitted = true; return 'Вместо лекций — работа и своя дорога. Расходы на взрослеющего ребёнка меньше.'; } },
+      ] : [
+        { label: 'Не идти в вуз (как обычно)', run: (s, g, p) => { const k = s.kids[p.kid]; k.uni = 'none'; k.admitted = false; return 'Работа и курсы по профессии. Без диплома, зато без долгов и с опытом.'; } },
+        { label: `Платный вуз (+${money(g.r(CONFIG.family.paidUni))} в год)`, run: (s, g, p) => { const k = s.kids[p.kid]; k.uni = 'paid'; k.admitted = false; g.happy(2); return 'Диплом будет, но пять лет это одна из самых крупных строк семейного бюджета.'; } },
+      ],
+      lesson: 'Образование — вложение в человеческий капитал ребёнка, но платный вуз окупается не всегда: важнее, чему и зачем учиться. Пять лет платной учёбы стоят как первый взнос за квартиру. Хорошие шансы на бюджет обычно дают не самые дорогие траты, а спокойное детство и внимание.',
+    },
+    {
+      id: 'meet', family: 'full', slot: 6, icon: '💞', title: 'Встреча',
+      init: (s, g) => {
+        const h = s.household;
+        return { salary: h.suitor ? h.suitor.salary : g.partnerSalary(), again: !!h.suitor };
+      },
+      text: (s, g, p) => (p.again ? 'Вы снова возвращаетесь к разговору, который отложили год назад. ' : 'Ты встречаешь человека, с которым хорошо и легко. ') +
+        `Вы всерьёз думаете о свадьбе. Доход будущего партнёра — ${money(p.salary)} в год (${money(p.salary / 12)}/мес). Как поступить?`,
+      choices: (s, g) => [
+        { label: `Пышная свадьба (${money(g.r(1000000))})`, run: (s, g, p) => { g.pay(g.r(1000000)); g.marry(p.salary); s.household.suitor = null; g.happy(10); return 'Праздник на 100 гостей. Будет что вспомнить.'; } },
+        { label: `Скромное торжество (${money(g.r(250000))})`, run: (s, g, p) => { g.pay(g.r(250000)); g.marry(p.salary); s.household.suitor = null; g.happy(8); return 'Тёплый вечер с самыми близкими.'; } },
+        { label: `Просто расписаться (${money(g.r(30000))})`, run: (s, g, p) => { g.pay(g.r(30000)); g.marry(p.salary); s.household.suitor = null; g.happy(6); return 'Без шума, зато с хорошим стартом для семейного бюджета.'; } },
+        { label: 'Отложить', note: 'Тот же человек и тот же разговор через год', run: (s, g, p) => { s.household.suitor = { salary: p.salary }; return 'Вы решаете не торопиться и вернуться к разговору через год.'; } },
+        { label: 'Отказаться', note: 'Встретить кого-то ещё можно и позже', run: (s, g) => { s.household.suitor = null; g.happy(-2); return 'Пути расходятся. Грустно, но так бывает.'; } },
+      ],
+      lesson: 'Вдвоём жить дешевле, чем поодиночке: общее жильё и быт дают расходы примерно ×1.6, а не ×2. Доход партнёра — тоже часть семейного бюджета, и он не копирует твой. О деньгах нужно договариваться: общие цели, кто за что платит, сколько откладываете. Свадьба в кредит — частый способ начать семейную жизнь с долга.',
+    },
+    {
+      id: 'kidTalk', family: 'full', slot: 6, icon: '💬', title: 'Задумались о ребёнке',
+      text: (s, g) => `Вы с партнёром всё чаще говорите о ребёнке. Это расходы на двадцать с лишним лет — около ${money(g.r(CONFIG.family.stages[0].care * g.spendMult()))} в год только на малыша — и три года, когда кто-то почти не работает. Сейчас ваши планы — «не сейчас».`,
+      choices: () => [
+        { label: 'Да, мы готовы', run: (s) => { s.household.kidPlans = 'ready'; return 'Планы на детей — «готовы». Теперь всё в руках судьбы.'; } },
+        { label: 'Пока подождём', run: () => 'Вы решаете вернуться к этому разговору позже.' },
+      ],
+      lesson: 'Ребёнок — одно из самых важных и дорогих решений в жизни. Финансовая подготовка заранее (подушка, отсутствие дорогих долгов) делает первые годы намного спокойнее. Доход семьи в декрет обычно падает, а расходы растут.',
+    },
   ];
+
+  // «Ребёнку» / «Второму ребёнку» — кому из детей пришла развилка (nom — «Ребёнок» / «Второй ребёнок»)
+  function kidWho(s, i, nom) {
+    if (s.kids.length < 2) return nom ? 'Ребёнок' : 'Ребёнку';
+    const ord = nom ? ['Первый', 'Второй', 'Третий', 'Четвёртый', 'Пятый', 'Шестой'] : ['Первому', 'Второму', 'Третьему', 'Четвёртому', 'Пятому', 'Шестому'];
+    return `${ord[i] || `${i + 1}-${nom ? 'й' : 'му'}`} ${nom ? 'ребёнок' : 'ребёнку'}`;
+  }
+
+  // ---------- Тексты итогов о детях (режим 'full') ----------
+  const FAMILY_TEXT = {
+    // f: { spent, early, earlyIndex, lost } — в ценах старта; endAge — возраст конца партии
+    lesson(f, endAge) {
+      let t = `За детей заплачено ${money(f.spent)} в ценах старта`;
+      if (f.early > 0) t += `, из них ${money(f.early)} — пока тебе не было 30. Эти ${money(f.early)}, вложенные в индекс акций, к ${endAge} годам стали бы ${money(f.earlyIndex)}`;
+      t += '.';
+      if (f.lost > 0) t += ` Ещё ${money(f.lost)} дохода семья недополучила в декрете.`;
+      return t + ' Дети — главная статья расходов в жизни, и дороже всего обходятся деньги, потраченные рано: у них больше всего времени на сложный процент.';
+    },
+    // судьба одного ребёнка: k — объект ребёнка, age — возраст в конце партии
+    fate(k, age) {
+      const F = CONFIG.family;
+      const head = `${age} ${yearsWord(age)}`;
+      if (age < 3) return `${head}, ещё малыш`;
+      if (age < 7) return `${head}, ещё дошкольник`;
+      if (age < 18) return `${head}, ещё школьник`;
+      const uni = { budget: 'бюджетное место в вузе', paid: 'платный вуз', none: 'без вуза' }[k.uni || 'none'];
+      if (!k.outcome) return `${head}, ${uni}, ${k.uni === 'budget' || k.uni === 'paid' ? 'ещё учится' : 'ещё ищет своё дело'}`;
+      if (k.outcome === 'own') return `${head}, ${uni}, к 22 годам стоит на ногах`;
+      return `${head}, ${uni}, ${age > F.help.untilAge ? 'до 30 лет нужна была помощь семьи' : 'до 30 лет нужна помощь семьи'}`;
+    },
+    fates(list) {
+      if (list.length === 1) return `Ребёнок: ${list[0]}.`;
+      const ord = ['Первый', 'Второй', 'Третий', 'Четвёртый', 'Пятый', 'Шестой'];
+      return 'Дети: ' + list.map((x, i) => `${(ord[i] || `${i + 1}-й`).toLowerCase()} — ${x}`).join('; ') + '.';
+    },
+  };
 
   // ---------- Словарь ----------
   const GLOSSARY = [
@@ -643,5 +807,5 @@
     { id: 'happiness', term: 'Счастье (в игре)', text: 'Растёт от комфорта, семьи, своего жилья и спокойствия за деньги. Падает от долгов и стресса. Цель игры — не только капитал, но и хорошая жизнь.' },
   ];
 
-  root.GameData = { CONFIG, LIFESTYLES, EVENTS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, fmt };
+  root.GameData = { CONFIG, LIFESTYLES, EVENTS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, FAMILY_TEXT, fmt };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

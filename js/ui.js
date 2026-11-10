@@ -3,7 +3,7 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v4';
+  const SAVE_KEY = 'forty-years-save-v5';
 
   let S = null;
   // setup — выбор на стартовом экране; setupOpen — стартовый экран открыт поверх партии
@@ -24,7 +24,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 4 ? s : null;
+      return s && s.version === 5 ? s : null;
     } catch (e) { return null; }
   }
 
@@ -172,6 +172,12 @@
     const h = Math.round(S.happiness);
     const hCls = h >= 65 ? 'good' : h >= 45 ? 'mid' : 'bad';
     const kids = E.activeKids(S), grown = S.kids.length - kids;
+    // в полной семье партнёр и дети — в карточке «Семья»
+    const hv = E.householdView(S);
+    const family = hv ? '' : `
+          ${S.partner ? row('💑 Партнёр', `${mon(S.partner.salary)}/мес`) : row('💑 Семья', 'без партнёра')}
+          ${S.kids.length ? row('👶 Дети', `${kids}${grown ? ` + ${grown} взрослых` : ''}`) : ''}`;
+    const self = hv && hv.self.status ? ` <small>${hv.self.status}</small>` : '';
     return `
       <div class="card">
         <h2>Жизнь ${q('happiness')}</h2>
@@ -180,13 +186,35 @@
           <div class="bar"><div class="bar-fill ${hCls}" style="width:${h}%"></div></div>
         </div>
         <div class="rows">
-          ${row('💼 Зарплата', `${mon(S.salary)}/мес`)}
-          ${S.partner ? row('💑 Партнёр', `${mon(S.partner.salary)}/мес`) : row('💑 Семья', 'без партнёра')}
-          ${S.kids.length ? row('👶 Дети', `${kids}${grown ? ` + ${grown} взрослых` : ''}`) : ''}
+          ${row('💼 Зарплата' + self, `${mon(S.salary)}/мес`)}${family}
           ${row('🏠 Жильё', S.home ? 'своя квартира' : 'аренда')}
           ${S.car ? row('🚗 Машина', 'есть') : ''}
           ${row(`🩺 ДМС ${q('insurance')}`, S.insurance ? 'есть' : 'нет')}
         </div>
+      </div>`;
+  }
+
+  // Карточка «Семья» — только в полной семье; все суммы из движка (householdView)
+  function renderFamily() {
+    const hv = E.householdView(S);
+    if (!hv) return '';
+    const toggle = (act, items) => `<div class="fam-toggle">${items.map((x) =>
+      `<button class="ls ${x.active ? 'active' : ''}" data-act="${act}" data-id="${x.id}" aria-pressed="${x.active}"${x.desc ? ` title="${esc(x.desc)}"` : ''}><b>${esc(x.name)}</b></button>`).join('')}</div>`;
+    const partner = hv.partner
+      ? row(`💑 Партнёр${hv.partner.status ? ` <small>${hv.partner.status}</small>` : ''}`, `${mon(hv.partner.income)}/мес`)
+      : row('💑 Партнёр', 'пока нет');
+    const kids = hv.kids.map((k) => row(`👶 ${k.age} ${D.fmt.yearsWord(k.age)} <small>${esc(k.stage)}</small>`, `${mon(k.cost)}/мес`)).join('');
+    const nanny = hv.nanny ? row('🧑‍🍼 Няня', `${mon(hv.nanny)}/мес`) : '';
+    const grown = hv.grown ? row('🧑 Взрослые дети', String(hv.grown)) : '';
+    const flows = hv.flows.map((f) => row(esc(f.label), `${f.dir > 0 ? '+' : '−'}${mon(f.amount)}/мес`, f.dir > 0 ? 'inc' : 'exp')).join('');
+    return `
+      <div class="card">
+        <h2>Семья</h2>
+        <div class="rows">${partner}${kids}${nanny}${grown}${flows}</div>
+        <div class="fam-h">Траты на детей</div>
+        ${toggle('kidSpend', hv.spend)}
+        <div class="fam-h">Планы на детей</div>
+        ${toggle('kidPlans', hv.plans)}
       </div>`;
   }
 
@@ -203,6 +231,7 @@
           ${line(`Жизнь (${D.LIFESTYLES[S.lifestyle].name.toLowerCase()})`, b.living, '−')}
           ${line(S.home ? 'Квартира (обслуживание)' : 'Аренда', b.housing, '−')}
           ${line('Дети', b.kids, '−')}
+          ${(b.flowList || []).map((f) => line(esc(f.label), f.amount, f.dir > 0 ? '+' : '−')).join('')}
           ${line('Машина', b.car, '−')}
           ${line('ДМС', b.insurance, '−')}
           ${line(`Платежи по кредитам ${q('annuity')}`, b.loans, '−')}
@@ -346,7 +375,7 @@
         </div>
       </header>
       <main class="grid">
-        <section class="col-left">${renderCapital()}${renderLife()}</section>
+        <section class="col-left">${renderCapital()}${renderLife()}${renderFamily()}</section>
         <section class="col-mid">
           ${renderBudget()}${renderLifestyle()}${renderMoney()}${renderDecisions()}
           <button class="btn btn-primary btn-big" data-act="endYear">Прожить год →</button>
@@ -576,6 +605,7 @@
         break;
       case 'glossary': showGlossary(b.dataset.term); break;
       case 'lifestyle': doAct('lifestyle', +b.dataset.i); break;
+      case 'kidSpend': case 'kidPlans': doAct(act, b.dataset.id); break;
       case 'fill': ui.amount = String(Math.floor(S.cash * +b.dataset.frac)); render(); break;
       case 'fillCushion': {
         const bud = E.budget(S), target = Math.round((bud.expenses + bud.loans) / 2);

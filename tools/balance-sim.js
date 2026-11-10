@@ -169,12 +169,17 @@ function integrity(s) {
   for (const l of s.loans) if (!Number.isFinite(l.balance)) return 'loan «' + l.name + '»=' + l.balance;
   if (s.home && !Number.isFinite(s.home.value)) return 'home=' + s.home.value;
   if (s.partner && !Number.isFinite(s.partner.salary)) return 'partner.salary=' + s.partner.salary;
+  // полная семья: потоки домохозяйства и шансы детей
+  if (s.household) {
+    for (const f of s.household.flows) if (!Number.isFinite(f.amount)) return 'flow «' + f.label + '»=' + f.amount;
+    for (let i = 0; i < s.kids.length; i++) if (!Number.isFinite(s.kids[i].chance)) return 'kids[' + i + '].chance=' + s.kids[i].chance;
+  }
   if (s.cash < -1) return 'cash<0 (' + s.cash + ')';
   return null;
 }
 
 // Общая разумная политика событий: отказ от сомнительного, без лишних трат и кредитов
-const SAFE = /Отказ|Пропуст|Не покуп|Положить трубку|Ничего не делать|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Пока продолжу|Понятно|Задуматься|Заплатить|Лечиться по ДМС|Платная клиника|Помочь частично|Просто расписаться|Пока подождём|Согласиться|Реструктуризация/;
+const SAFE = /Сидит партнёр|как обычно|Отказ|Пропуст|Не покуп|Положить трубку|Ничего не делать|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Пока продолжу|Понятно|Задуматься|Заплатить|Лечиться по ДМС|Платная клиника|Помочь частично|Просто расписаться|Пока подождём|Согласиться|Реструктуризация/;
 function pickSafe(ev, prefer) {
   const ok = (c) => !c.disabled;
   let i = prefer ? ev.choices.findIndex((c) => ok(c) && prefer.test(c.label)) : -1;
@@ -199,11 +204,15 @@ function topUpCushion(s) {
 }
 function investRest(s) { if (s.cash > 0) E.act(s, 'buyStocks', s.cash); }
 
-const BOTS = {
+// Семейные события полной семьи: все боты решают их общей политикой (женятся при первой встрече, сидит партнёр, «как обычно»)
+const FAMILY_EVENTS = new Set(D.EVENTS.filter((e) => e.family === 'full').map((e) => e.id));
+
+// Базовые боты: различаются распоряжением деньгами; семья — по умолчанию (планы «не сейчас», траты «хорошо»)
+const BASE_BOTS = {
   spender: {
     desc: 'всегда «Роскошный», ничего не копит',
     career: false,
-    event: (s, ev) => ev.choices.findIndex((c) => !c.disabled),
+    event: (s, ev) => FAMILY_EVENTS.has(ev.id) ? pickSafe(ev) : ev.choices.findIndex((c) => !c.disabled),
     year: (s) => { E.act(s, 'lifestyle', 3); },
   },
   cash: {
@@ -260,10 +269,38 @@ const BOTS = {
   },
 };
 
+// Семейные боты: деньги как у investor, различаются только семьёй. Прогоняются только в странах с семьёй 'full'.
+const investorYear = BASE_BOTS.investor.year;
+const FAMILY_BOTS = {
+  earlyKid: {
+    desc: 'как investor; планы «готовы» с начала, после первого ребёнка «не сейчас»',
+    family: (s) => E.act(s, 'kidPlans', s.kids.length ? 'notNow' : 'ready'),
+    year: investorYear,
+  },
+  childfree: {
+    desc: 'как investor; планы всегда «не сейчас»',
+    family: (s) => E.act(s, 'kidPlans', 'notNow'),
+    year: investorYear,
+  },
+  manyKids: {
+    desc: 'как investor; планы «готовы», пока детей меньше трёх',
+    family: (s) => E.act(s, 'kidPlans', s.kids.length < 3 ? 'ready' : 'notNow'),
+    year: investorYear,
+  },
+  bestForKids: {
+    desc: 'как earlyKid, но траты на детей «всё лучшее»',
+    family: (s) => { E.act(s, 'kidPlans', s.kids.length ? 'notNow' : 'ready'); E.act(s, 'kidSpend', 'best'); },
+    year: investorYear,
+  },
+};
+const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS);
+const familyFull = (country) => D.COUNTRIES[country].family === 'full';
+const botsFor = (country) => Object.keys(familyFull(country) ? BOTS : BASE_BOTS);
+
 function playGame(botName, country, start, seed) {
   const bot = BOTS[botName];
   const s = E.newGame(seed, { country, start, difficulty: 'novice' });
-  const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [] };
+  const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [], events: 0, familyEvents: 0, years: 0 };
   const where = `${botName}/${country}/${start}/сид ${seed}`;
   while (!s.over) {
     ctx.regimes.push(s.macro.regime);
@@ -272,15 +309,19 @@ function playGame(botName, country, start, seed) {
       if (guard++ > 10) throw new Error(`${where}/возраст ${s.age}: зациклились события`);
       const ev = E.currentEvent(s);
       const idx = bot.event ? bot.event(s, ev) : pickSafe(ev, bot.prefer);
+      ctx.events++; if (FAMILY_EVENTS.has(ev.id)) ctx.familyEvents++;
       if (!E.resolveEvent(s, idx)) throw new Error(`${where}/возраст ${s.age}: не удалось решить событие ${ev.id}`);
     }
     if (bot.career !== false) career(s, ctx);
+    if (bot.family) bot.family(s);
     bot.year(s, ctx);
+    ctx.years++;
     const age = s.age;
     if (!E.endYear(s)) throw new Error(`${where}/возраст ${age}: endYear вернул null`);
     const b = integrity(s);
     if (b) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${b}`);
   }
+  ctx.kids = s.kids.length;
   return { final: s.final, ctx };
 }
 
@@ -309,7 +350,7 @@ function regimeStats(games) {
 // Прогон одного сценария в одной стране. Статистика режимов — только по «Выпускнику».
 function runCountry(country, start, runs, seed) {
   const rows = {}; const all = [];
-  for (const name of Object.keys(BOTS)) {
+  for (const name of botsFor(country)) {
     const games = [];
     for (let i = 0; i < runs; i++) games.push(playGame(name, country, start, seed + i));
     const f = games.map((g) => g.final);
@@ -323,11 +364,17 @@ function runCountry(country, start, runs, seed) {
       freeAges: f.map((x) => x.startCardFreeAge).filter((a) => a != null),
       grade: `${top[0]} (${Math.round(top[1] / runs * 100)}%)`,
       courses: games.map((g) => g.ctx.courses), jobs: games.map((g) => g.ctx.jobs),
+      kids: games.reduce((a, g) => a + g.ctx.kids, 0) / runs,
+      kidSpent: f.reduce((a, x) => a + (x.kidSpent || 0), 0) / runs,
     };
-    all.push(...games);
+    // события в год считаются по базовым ботам, чтобы семейные боты не сдвигали оценку длины хода
+    if (BASE_BOTS[name]) all.push(...games);
   }
-  const best = Object.keys(rows).sort((a, b) => rows[b].cov - rows[a].cov)[0];
-  return { rows, best, runs, regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
+  // лучший бот и критерии — только по базовым ботам
+  const best = Object.keys(BASE_BOTS).sort((a, b) => rows[b].cov - rows[a].cov)[0];
+  const years = all.reduce((a, g) => a + g.ctx.years, 0);
+  const events = { perYear: all.reduce((a, g) => a + g.ctx.events, 0) / years, family: all.reduce((a, g) => a + g.ctx.familyEvents, 0) / years };
+  return { rows, best, runs, events, family: familyFull(country), regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
 }
 
 function printCountryHead(id) {
@@ -343,6 +390,11 @@ function printCountry(id, start, r) {
       lpad(Math.round(x.twin * 100) + '%', 9) + '  ' + x.grade);
   }
   console.log(`лучший бот (по медиане покрытия): ${r.best}`);
+  if (r.family) {
+    console.log('дети (среднее число / средние траты за партию, млн в ценах старта): ' +
+      Object.entries(r.rows).map(([name, x]) => `${name} ${x.kids.toFixed(1).replace('.', ',')} / ${fmtM(x.kidSpent).replace(' млн', '')}`).join(', '));
+  }
+  console.log(`событий в год (базовые боты): ${r.events.perYear.toFixed(2).replace('.', ',')}` + (r.family ? `, из них семейных ${r.events.family.toFixed(2).replace('.', ',')}` : ''));
   // «Должник»: медиана возраста, в котором бот сам закрыл стартовый долг (только по закрывшим), и доля партий без закрытия
   if (start === 'debtor') {
     const parts = Object.entries(r.rows).map(([name, x]) => {
@@ -397,7 +449,7 @@ function main(o) {
   for (const c of ids) if (!D.COUNTRIES[c]) { console.error('Неизвестная страна: ' + c + ' (есть: ' + COUNTRY_IDS.join(', ') + ')'); process.exit(2); }
   const starts = o.start === 'all' ? START_IDS : [o.start];
   for (const st of starts) if (!D.STARTS[st]) { console.error('Неизвестный сценарий: ' + st + ' (есть: ' + START_IDS.join(', ') + ')'); process.exit(2); }
-  console.log(`Боты: ${Object.keys(BOTS).length}, партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
+  console.log(`Боты: ${Object.keys(BASE_BOTS).length} базовых + ${Object.keys(FAMILY_BOTS).length} семейных (только в странах с полной семьёй), партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
   const res = {};
   for (const c of ids) {
     printCountryHead(c);
@@ -427,4 +479,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { BOTS, playGame, runCountry, criteria, printCountry, validateCountries };
+module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, playGame, integrity, runCountry, criteria, printCountry, validateCountries };
