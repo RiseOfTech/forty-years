@@ -47,7 +47,7 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 3, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 4, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
@@ -58,7 +58,7 @@
       cooldowns: { course: 0, job: 0 }, courseBoost: 0,
       used: [], lastEvent: null, flags: {}, extraIncome: 0,
       pending: [], params: {},
-      stats: { cardYears: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0,
+      stats: { cardYears: 0, cardRateSum: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0,
         regimeYears: {}, realDeposit: 1, realStock: 1 },
       twin: 0, history: [], log: [], final: null,
     };
@@ -76,6 +76,11 @@
     startYear(s);
     if (start.finish) {
       start.finish(s, api(s));
+      s.history[0] = snapshot(s);
+    }
+    // двойник сценария со стартовым пакетом начинает с тем же капиталом (у «Должника» он отрицательный — с нуля)
+    if (start.init) {
+      s.twin = Math.max(0, netWorth(s));
       s.history[0] = snapshot(s);
     }
     return s;
@@ -407,7 +412,11 @@
       a = Math.min(round(a), s.cash, s.card);
       if (!(a > 0)) return fail(s.card <= 0 ? 'Долга по кредитке нет' : 'Нет наличных');
       s.cash -= a; s.card -= a;
-      if (s.card < 1) { s.card = 0; log(s, 'Кредитка погашена полностью!', 'good'); }
+      if (s.card < 1) {
+        s.card = 0; log(s, 'Кредитка погашена полностью!', 'good');
+        // стартовый долг «Должника» закрыт сам — впервые и до реструктуризации или банкротства
+        if (s.stats.startCard && s.stats.startCardFreeAge == null && !s.stats.startCardLost) s.stats.startCardFreeAge = s.age;
+      }
       return ok(`Погашено по кредитке: ${money(a)}`);
     },
     prepay(s, id, a) {
@@ -528,7 +537,9 @@
     // кредитка
     const cardRate = m.keyRate + C.cardSpread;
     const cardInt = round(s.card * cardRate);
-    if (s.card > 0) { s.stats.cardYears++; rep.notes.push(`Проценты по кредитке: ${money(cardInt)} (${pct(cardRate)} годовых).`); }
+    if (s.card > 0) { s.stats.cardYears++; s.stats.cardRateSum += cardRate; rep.notes.push(`Проценты по кредитке: ${money(cardInt)} (${pct(cardRate)} годовых).`); }
+    // проценты, пока стартовый долг «Должника» не закрыт (в ценах старта)
+    if (s.stats.startCard && s.stats.startCardFreeAge == null) s.stats.startCardInterest += cardInt / s.priceIndex;
     s.card += cardInt;
 
     // доходы и расходы
@@ -643,13 +654,22 @@
       : `${money(C.startCash)}, отложенные «под матрас» в ${s.startAge} ${yearsWord(s.startAge)},`;
     lessons.push(`Цены за ${years} ${yearsWord(years)} выросли в ${PI.toFixed(1).replace('.', ',')} раза. ${stash} теперь стоят как ${money(C.startCash / PI)} в ценах твоей молодости.`);
     const twinReal = s.twin / PI, nwReal = nw / PI;
-    if (twinReal > nwReal) lessons.push(`«Двойник», который каждый год просто откладывал 15% дохода в индексный фонд и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
+    // двойник сценария со стартовым капиталом: history[0].twin — его сумма на старте (в ценах старта)
+    const twin0 = s.history[0] ? s.history[0].twin : 0;
+    if (twin0 > 0) {
+      if (twinReal > nwReal) lessons.push(`«Двойник», который начал с тем же капиталом (${money(twin0)}), вложил его в индексный фонд, каждый год откладывал туда 15% дохода и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
+      else lessons.push(`Ты обогнал «двойника», который начал с тем же капиталом (${money(twin0)}) и откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
+    } else if (twinReal > nwReal) lessons.push(`«Двойник», который каждый год просто откладывал 15% дохода в индексный фонд и ничего не трогал, накопил бы ${money(s.twin)} — это ${money(twinReal)} в ценах старта против твоих ${money(nwReal)}. Так работает сложный процент.`);
     else lessons.push(`Ты обогнал «двойника», который откладывал 15% дохода в индекс: ${money(nwReal)} против ${money(twinReal)} в ценах старта. Отличная дисциплина!`);
     const K = countryOf(s);
     if (!K.classic) lessons.push(whereLesson(s, K));
     if (s.stats.interestPaid > 0) lessons.push(`Ты заплатил банкам процентов на ${money(s.stats.interestPaid)}, а получил с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
-    if (s.stats.cardYears > 0) lessons.push(`${s.stats.cardYears} г. ты жил с долгом по кредитке под 25–30% годовых. Это самый дорогой способ занимать.`);
-    else lessons.push('Ни одного года с долгом по кредитке — отлично!');
+    if (s.stats.cardYears > 0) {
+      // в «Обычной» — текст v1; в стране с режимами — средняя фактическая ставка за годы с долгом
+      const rate = K.classic ? 'под 25–30% годовых' : `в среднем под ${Math.round(s.stats.cardRateSum / s.stats.cardYears * 100)}% годовых`;
+      lessons.push(`${s.stats.cardYears} г. ты жил с долгом по кредитке${K.classic ? '' : ','} ${rate}. Это самый дорогой способ занимать.`);
+    } else lessons.push('Ни одного года с долгом по кредитке — отлично!');
+    if (s.stats.startCard) lessons.push(startDebtLesson(s));
     if (s.stats.bankrupt) lessons.push('Ты прошёл через банкротство. Долги по кредитке растут как снежный ком, если тратить больше, чем зарабатываешь.');
     if (s.stats.panicSold > 0) lessons.push('Ты продавал акции во время кризиса. Обычно после кризиса рынок восстанавливается, и проданное в панике уже не вернуть.');
     if (s.stats.scams > 0) lessons.push(`Мошенники и пирамиды обманули тебя ${s.stats.scams} раз(а). Главный признак — обещание высокой доходности и спешка.`);
@@ -660,8 +680,21 @@
     return {
       grade, coverage, pension: pens, passive, need, netWorth: nw, netWorthReal: nwReal,
       twin: s.twin, twinReal, avgHappy, priceIndex: PI, lessons,
+      startCardFreeAge: s.stats.startCardFreeAge != null ? s.stats.startCardFreeAge : null,
       score: round(Math.max(0, nwReal) / 10000 + avgHappy * 10),
     };
+  }
+
+  // Урок о стартовом долге «Должника»: когда закрыт сам и сколько стоил
+  function startDebtLesson(s) {
+    const st = s.stats;
+    const debt = `Стартовый долг ${money(st.startCard)} по кредитке`;
+    const interest = money(st.startCardInterest || 0);
+    if (st.startCardFreeAge == null) return `${debt} ты так и не погасил сам. Проценты по кредитке за партию — ${interest} в ценах старта.`;
+    const age = st.startCardFreeAge, n = age - s.startAge;
+    const when = `ты закрыл в ${age} ${yearsWord(age)}`;
+    if (n === 0) return `${debt} ${when}, в первый же год. Проценты по кредитке до этого — ${interest} в ценах старта.`;
+    return `${debt} ${when}: ${n} ${yearsWord(n)} свободные деньги уходили банку, а не в копилку. Проценты по кредитке до этого — ${interest} в ценах старта.`;
   }
 
   const times = (x) => '×' + (x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x.toFixed(2)).replace('.', ',');
