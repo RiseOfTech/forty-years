@@ -3,7 +3,7 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v5';
+  const SAVE_KEY = 'forty-years-save-v6';
 
   let S = null;
   // setup — выбор на стартовом экране; setupOpen — стартовый экран открыт поверх партии
@@ -24,7 +24,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 5 ? s : null;
+      return s && s.version === 6 ? s : null;
     } catch (e) { return null; }
   }
 
@@ -205,14 +205,17 @@
     const partner = hv.partner
       ? row(`💑 Партнёр${hv.partner.status ? ` <small>${hv.partner.status}</small>` : ''}`, `${mon(hv.partner.income)}/мес`)
       : row('💑 Партнёр', 'пока нет');
+    const MT = D.MARRIAGE_TEXT;
+    const mood = hv.mood ? row(`💞 ${MT.moodH}`, esc(hv.mood)) : '';
     const kids = hv.kids.map((k) => row(`👶 ${k.age} ${D.fmt.yearsWord(k.age)} <small>${esc(k.stage)}</small>`, `${mon(k.cost)}/мес`)).join('');
+    const apart = hv.apart ? row(`👶 ${MT.apartH}`, esc(MT.apart(hv.apart))) : '';
     const nanny = hv.nanny ? row('🧑‍🍼 Няня', `${mon(hv.nanny)}/мес`) : '';
     const grown = hv.grown ? row('🧑 Взрослые дети', String(hv.grown)) : '';
     const flows = hv.flows.map((f) => row(esc(f.label), `${f.dir > 0 ? '+' : '−'}${mon(f.amount)}/мес`, f.dir > 0 ? 'inc' : 'exp')).join('');
     return `
       <div class="card">
         <h2>Семья</h2>
-        <div class="rows">${partner}${kids}${nanny}${grown}${flows}</div>
+        <div class="rows">${partner}${mood}${kids}${apart}${nanny}${grown}${flows}</div>
         <div class="fam-h">Траты на детей</div>
         ${famToggle('kidSpend', hv.spend)}
         <div class="fam-h">Планы на детей</div>
@@ -233,7 +236,7 @@
     const income = h.income.rows.map((r) => line(r, 'inc')).join('');
     const spend = h.spend.rows.map((r) => line(r, 'exp', true) + r.sub.map((x) => line(x, 'hh-sub')).join('')).join('');
     openModal(`
-      <div class="ev-age">${esc(h.head.who)} · ${h.head.age} ${D.fmt.yearsWord(h.head.age)}</div>
+      <div class="ev-age">${[h.head.who, h.head.apart ? D.MARRIAGE_TEXT.apart(h.head.apart) : '', h.head.mood || '', `${h.head.age} ${D.fmt.yearsWord(h.head.age)}`].filter(Boolean).map(esc).join(' · ')}</div>
       <h2>${T.title}</h2>
       <div class="hh">
         <div class="hh-h"><span>${T.incomeH}</span><b>${money(h.income.month)} <small>${T.perMonth}</small></b></div>
