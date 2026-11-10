@@ -3,7 +3,7 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v3';
+  const SAVE_KEY = 'forty-years-save-v4';
 
   let S = null;
   // setup — выбор на стартовом экране; setupOpen — стартовый экран открыт поверх партии
@@ -24,7 +24,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 3 ? s : null;
+      return s && s.version === 4 ? s : null;
     } catch (e) { return null; }
   }
 

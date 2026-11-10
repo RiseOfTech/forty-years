@@ -259,6 +259,8 @@
         s.cash = 0;
         s.card = this.card;
         s.stats.maxCard = this.card;
+        s.stats.startCard = this.card;   // для урока о стартовом долге в финале
+        s.stats.startCardInterest = 0;
       },
       intro: () => 'Тебе 22 года. Первая работа, съёмная квартира, ни рубля на счёте и 300 тыс ₽ долга по кредитке. Пора выбираться!',
     },
@@ -345,6 +347,7 @@
       choices: (s, g) => [
         { label: 'Реструктуризация', disabled: g.tooDeep(), note: g.tooDeep() ? 'Банк отказал: долги больше трёх годовых доходов' : 'Долг станет кредитом на 7 лет под меньший процент', run: (s, g) => {
           const a = s.card; s.card = 0;
+          if (s.stats.startCard && s.stats.startCardFreeAge == null) s.stats.startCardLost = true;   // стартовый долг «Должника» закрыт не сам
           const l = g.loan('Реструктуризация', a, s.macro.keyRate + 0.06, 7, 'consumer'); g.happy(-8);
           return `Долг ${money(a)} превращён в кредит: ${money(l.payment)} в год на 7 лет. Придётся затянуть пояс.`;
         } },
@@ -352,6 +355,7 @@
           const debt = s.card + s.loans.filter((l) => l.kind !== 'mortgage').reduce((a, l) => a + l.balance, 0);
           const seized = s.cash + s.deposit + s.stocks;
           s.cash = 0; s.deposit = 0; s.stocks = 0; s.card = 0;
+          if (s.stats.startCard && s.stats.startCardFreeAge == null) s.stats.startCardLost = true;   // стартовый долг «Должника» закрыт не сам
           s.loans = s.loans.filter((l) => l.kind === 'mortgage');
           s.flags.bankruptYear = s.year; s.stats.bankrupt = (s.stats.bankrupt || 0) + 1; g.happy(-15);
           return `Суд списал долги на ${money(debt)}. Забрали всё, что было: ${money(seized)}. Пять лет банки не дадут кредит, а репутация испорчена.`;

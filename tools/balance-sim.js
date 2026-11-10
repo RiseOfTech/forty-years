@@ -319,6 +319,8 @@ function runCountry(country, start, runs, seed) {
     rows[name] = {
       nw: med(f.map((x) => x.netWorthReal)), p10: p10(f.map((x) => x.netWorthReal)),
       cov: med(f.map((x) => x.coverage)), happy: med(f.map((x) => x.avgHappy)),
+      twin: f.filter((x) => x.netWorthReal >= x.twinReal).length / runs,
+      freeAges: f.map((x) => x.startCardFreeAge).filter((a) => a != null),
       grade: `${top[0]} (${Math.round(top[1] / runs * 100)}%)`,
       courses: games.map((g) => g.ctx.courses), jobs: games.map((g) => g.ctx.jobs),
     };
@@ -335,11 +337,20 @@ function printCountryHead(id) {
 
 function printCountry(id, start, r) {
   console.log(`\n--- ${D.STARTS[start].name} [${start}], партий на бота: ${r.runs} ---`);
-  console.log(pad('бот', 10) + lpad('капитал', 11) + lpad('P10', 11) + lpad('покрытие', 10) + lpad('счастье', 9) + '  частое звание');
+  console.log(pad('бот', 10) + lpad('капитал', 11) + lpad('P10', 11) + lpad('покрытие', 10) + lpad('счастье', 9) + lpad('двойник', 9) + '  частое звание');
   for (const [name, x] of Object.entries(r.rows)) {
-    console.log(pad(name, 10) + lpad(fmtM(x.nw), 11) + lpad(fmtM(x.p10), 11) + lpad(x.cov.toFixed(2), 10) + lpad(x.happy.toFixed(0), 9) + '  ' + x.grade);
+    console.log(pad(name, 10) + lpad(fmtM(x.nw), 11) + lpad(fmtM(x.p10), 11) + lpad(x.cov.toFixed(2), 10) + lpad(x.happy.toFixed(0), 9) +
+      lpad(Math.round(x.twin * 100) + '%', 9) + '  ' + x.grade);
   }
   console.log(`лучший бот (по медиане покрытия): ${r.best}`);
+  // «Должник»: медиана возраста, в котором бот сам закрыл стартовый долг (только по закрывшим), и доля партий без закрытия
+  if (start === 'debtor') {
+    const parts = Object.entries(r.rows).map(([name, x]) => {
+      const never = Math.round((1 - x.freeAges.length / r.runs) * 100);
+      return `${name} — ${x.freeAges.length ? med(x.freeAges) : 'нет'} (без закрытия ${never}%)`;
+    });
+    console.log(`стартовый долг закрыт (медиана возраста): ${parts.join(', ')}`);
+  }
   if (r.regimes) {
     const g = r.regimes;
     const share = Object.entries(g.share).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${D.REGIMES[k].name} ${(v * 100).toFixed(0)}%`).join(', ');
