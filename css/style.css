@@ -151,6 +151,19 @@ h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .fam-toggle { display: flex; gap: 6px; flex-wrap: wrap; }
 .fam-toggle .ls { flex: 1 1 0; min-width: 0; padding: 7px 8px; align-items: center; text-align: center; }
 .fam-toggle .ls b { font-size: 13px; white-space: nowrap; }
+.fam-more { width: 100%; margin-top: 10px; }
+
+/* ---------- Экран «Домохозяйство» ---------- */
+.hh-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 14px 0 0; font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.hh-h b { color: var(--ink); font-size: 15px; text-transform: none; letter-spacing: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hh .rows { margin-top: 4px; }
+.hh .row-label { overflow-wrap: anywhere; }
+.hh-share { display: inline-block; min-width: 3em; text-align: right; color: var(--muted); }
+.row.hh-sub { padding: 3px 0 3px 18px; font-size: 13px; color: var(--muted); border-bottom: 0; }
+.row.hh-sub .row-value { font-weight: 500; }
+.hh .total { margin-top: 14px; }
+.hh .total small { font-weight: 400; }
+.hh + .btn-big { margin-top: 16px; }
 
 /* ---------- Деньги ---------- */
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }

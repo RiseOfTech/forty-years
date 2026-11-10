@@ -194,12 +194,14 @@
       </div>`;
   }
 
+  // Переключатель семьи (карточка «Семья» и экран «Домохозяйство»)
+  const famToggle = (act, items) => `<div class="fam-toggle">${items.map((x) =>
+    `<button class="ls ${x.active ? 'active' : ''}" data-act="${act}" data-id="${x.id}" aria-pressed="${x.active}"${x.desc ? ` title="${esc(x.desc)}"` : ''}><b>${esc(x.name)}</b></button>`).join('')}</div>`;
+
   // Карточка «Семья» — только в полной семье; все суммы из движка (householdView)
   function renderFamily() {
     const hv = E.householdView(S);
     if (!hv) return '';
-    const toggle = (act, items) => `<div class="fam-toggle">${items.map((x) =>
-      `<button class="ls ${x.active ? 'active' : ''}" data-act="${act}" data-id="${x.id}" aria-pressed="${x.active}"${x.desc ? ` title="${esc(x.desc)}"` : ''}><b>${esc(x.name)}</b></button>`).join('')}</div>`;
     const partner = hv.partner
       ? row(`💑 Партнёр${hv.partner.status ? ` <small>${hv.partner.status}</small>` : ''}`, `${mon(hv.partner.income)}/мес`)
       : row('💑 Партнёр', 'пока нет');
@@ -212,10 +214,42 @@
         <h2>Семья</h2>
         <div class="rows">${partner}${kids}${nanny}${grown}${flows}</div>
         <div class="fam-h">Траты на детей</div>
-        ${toggle('kidSpend', hv.spend)}
+        ${famToggle('kidSpend', hv.spend)}
         <div class="fam-h">Планы на детей</div>
-        ${toggle('kidPlans', hv.plans)}
+        ${famToggle('kidPlans', hv.plans)}
+        <button class="btn fam-more" data-act="household">${D.HOUSEHOLD_TEXT.more}</button>
       </div>`;
+  }
+
+  // Экран «Домохозяйство» — окно поверх игры; все суммы и доли из движка (householdScreen), здесь только формат
+  function showHousehold(keepScroll) {
+    const h = E.householdScreen(S);
+    if (!h) return;
+    const T = D.HOUSEHOLD_TEXT;
+    const top = keepScroll ? modalCard.scrollTop : 0;
+    const note = (r) => (r.note ? ` <small>${esc(r.note)}</small>` : '');
+    const share = (x) => (x != null ? `<small class="hh-share">${pct(x, 0)}</small>` : '');
+    const line = (r, cls, withShare) => row(`${esc(r.label)}${note(r)}`, `${money(r.month)}${withShare ? share(r.share) : ''}`, cls);
+    const income = h.income.rows.map((r) => line(r, 'inc')).join('');
+    const spend = h.spend.rows.map((r) => line(r, 'exp', true) + r.sub.map((x) => line(x, 'hh-sub')).join('')).join('');
+    openModal(`
+      <div class="ev-age">${esc(h.head.who)} · ${h.head.age} ${D.fmt.yearsWord(h.head.age)}</div>
+      <h2>${T.title}</h2>
+      <div class="hh">
+        <div class="hh-h"><span>${T.incomeH}</span><b>${money(h.income.month)} <small>${T.perMonth}</small></b></div>
+        <div class="rows">${income}</div>
+        <div class="hh-h"><span>${T.spendH}</span><b>${money(h.spend.month)}${share(h.spend.share)}</b></div>
+        <div class="rows">${spend}</div>
+        <div class="total ${h.left.year >= 0 ? 'pos' : 'neg'}"><span>${T.left} <small>${T.perMonth}</small></span><b>${signed(h.left.month)}</b></div>
+        <div class="fam-h">${T.spendToggle}</div>
+        ${famToggle('kidSpend', h.spendToggle)}
+        <div class="fam-h">${T.plansToggle}</div>
+        ${famToggle('kidPlans', h.plansToggle)}
+      </div>
+      <button class="btn btn-primary btn-big" data-modal="close">${T.close}</button>`, true);
+    // фокус на «Закрыть», а не на первом переключателе: иначе рамка фокуса похожа на выбранный вариант
+    modalCard.querySelector('[data-modal="close"]').focus({ preventScroll: true });
+    modalCard.scrollTop = top;
   }
 
   function renderBudget() {
@@ -606,6 +640,7 @@
       case 'glossary': showGlossary(b.dataset.term); break;
       case 'lifestyle': doAct('lifestyle', +b.dataset.i); break;
       case 'kidSpend': case 'kidPlans': doAct(act, b.dataset.id); break;
+      case 'household': showHousehold(); break;
       case 'fill': ui.amount = String(Math.floor(S.cash * +b.dataset.frac)); render(); break;
       case 'fillCushion': {
         const bud = E.budget(S), target = Math.round((bud.expenses + bud.loans) / 2);
@@ -673,6 +708,14 @@
         if (S && !S.over && S.pending.length) showNextEvent(); else closeModal();
         break;
     }
+  });
+
+  // Переключатели семьи на экране «Домохозяйство»: окно вне #app, поэтому свой обработчик только для двух действий
+  modal.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act="kidSpend"], [data-act="kidPlans"]');
+    if (!b || b.disabled) return;
+    doAct(b.dataset.act, b.dataset.id);
+    showHousehold(true);
   });
 
   // Глоссарий из модалки (значок «?» внутри финала/отчёта)

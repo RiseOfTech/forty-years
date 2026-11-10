@@ -176,9 +176,12 @@
     const housing = s.home ? s.home.value * C.homeMaintenance : C.rent * ls.housing * s.rentMult * PI;
     const car = s.car ? C.carUpkeep * PI : 0;
     const insurance = s.insurance ? C.insuranceCost * PI : 0;
-    const loans = s.loans.reduce((a, l) => a + Math.min(l.payment, l.balance * (1 + l.rate)), 0);
+    const loanPay = (l) => Math.min(l.payment, l.balance * (1 + l.rate));
+    const loans = s.loans.reduce((a, l) => a + loanPay(l), 0);
+    // платёж по ипотеке — часть loans, только для расшифровки (ни во что не складывается)
+    const mortgage = s.loans.reduce((a, l) => a + (l.kind === 'mortgage' ? loanPay(l) : 0), 0);
     const expenses = living + kids + housing + car + insurance + flowsOut;
-    const r = { salary, partner, extra: s.extraIncome, income, living, kids, housing, car, insurance, loans, expenses };
+    const r = { salary, partner, extra: s.extraIncome, income, living, kids, housing, car, insurance, loans, mortgage, expenses };
     if (full) Object.assign(r, { flowsIn, flowsOut, nanny: cr.nanny * PI });
     Object.keys(r).forEach((k) => (r[k] = round(r[k])));
     r.balance = r.income - r.expenses - r.loans;
@@ -186,7 +189,7 @@
       // расшифровка: по ребёнку (младше adultAge) и по потоку, суммы в текущих ценах
       r.kidList = s.kids.map((k, i) => ({ i, age: kidAge(s, k), stage: kidStageName(k, kidAge(s, k)), cost: round(kidCost(s, k) * PI) }))
         .filter((x) => x.age >= 0 && x.age < F.adultAge);
-      r.flowList = flows.map((f) => ({ label: f.label, dir: f.dir, amount: round(f.amount * PI) }));
+      r.flowList = flows.map((f) => ({ label: f.label, dir: f.dir, amount: round(f.amount * PI), kid: f.kid != null ? f.kid : null }));
     }
     return r;
   }
@@ -931,6 +934,11 @@
     if (s.cash > monthly * 6 && s.cash > 50000) out.push({ type: 'warn', text: `${money(s.cash)} лежат наличными без процентов. Инфляция ${pct(m.inflation, 0)} съедает их. Положи на вклад (${pct(m.depositRate)}) или в акции.` });
     const expLoan = s.loans.filter((l) => l.kind !== 'mortgage').sort((a, b2) => b2.rate - a.rate)[0];
     if (expLoan && s.cash + s.deposit > monthly * 4) out.push({ type: 'warn', text: `Кредит «${expLoan.name}» под ${pct(expLoan.rate)}. Досрочное погашение — это гарантированная «доходность» ${pct(expLoan.rate)}.` });
+    // полная семья: этапы детей и няня плюс помощь взрослым детям (потоки с полем kid) больше трети дохода семьи
+    if (familyFull(s)) {
+      const kidCost = b.kids + b.flowList.filter((f) => f.dir < 0 && f.kid != null).reduce((a, f) => a + f.amount, 0);
+      if (b.income > 0 && kidCost * 3 > b.income) out.push({ id: 'kids', type: 'warn', text: D.HOUSEHOLD_TEXT.advice(kidCost / b.income) });
+    }
     if (s.stocks === 0 && s.age < 50 && s.deposit > monthly * 6) out.push({ type: 'info', text: 'Подушка уже есть. Деньги на 5+ лет можно держать в индексном фонде: в среднем он даёт больше вклада.' });
     if (s.age >= 50 && s.stocks > (s.stocks + s.deposit) * 0.7 && s.stocks > 0) out.push({ type: 'info', text: 'До пенсии меньше 12 лет, а почти всё в акциях. Кризис прямо перед пенсией будет болезненным — подумай о том, чтобы часть перевести на вклад.' });
     if (out.length === 0) out.push({ type: 'good', text: 'Финансы в порядке. Продолжай в том же духе!' });
@@ -939,15 +947,20 @@
 
   // ---------- Карточка «Семья» ----------
   // Готовые данные для интерфейса (режим 'full'); в 'v1' — null. Суммы в текущих ценах, за год.
+  // Пометка занятости взрослого из care: '' — полная, «в декрете», «неполный день»
+  const careNote = (c) => (c.emp >= 1 ? '' : c.emp <= 0.6 ? D.HOUSEHOLD_TEXT.notes.leave : D.HOUSEHOLD_TEXT.notes.partTime);
+  // Переключатели «Траты на детей» и «Планы на детей» (общие для карточки и экрана)
+  const spendToggle = (s) => Object.keys(F.spend).map((id) => ({ id, name: F.spend[id].name, desc: F.spend[id].desc, active: s.household.kidSpend === id }));
+  const plansToggle = (s) => Object.keys(F.plans).map((id) => ({ id, name: F.plans[id].name, active: s.household.kidPlans === id }));
+
   function householdView(s) {
     if (!familyFull(s)) return null;
-    const h = s.household, b = budget(s), cr = care(s);
-    const status = (c) => (c.emp >= 1 ? '' : c.emp <= 0.6 ? 'в декрете' : 'неполный день');
+    const b = budget(s), cr = care(s);
     return {
-      partner: s.partner ? { salary: s.partner.salary, income: b.partner, status: status(cr.partner) } : null,
-      self: { salary: s.salary, income: b.salary, status: status(cr.self) },
-      spend: Object.keys(F.spend).map((id) => ({ id, name: F.spend[id].name, desc: F.spend[id].desc, active: h.kidSpend === id })),
-      plans: Object.keys(F.plans).map((id) => ({ id, name: F.plans[id].name, active: h.kidPlans === id })),
+      partner: s.partner ? { salary: s.partner.salary, income: b.partner, status: careNote(cr.partner) } : null,
+      self: { salary: s.salary, income: b.salary, status: careNote(cr.self) },
+      spend: spendToggle(s),
+      plans: plansToggle(s),
       kids: b.kidList,
       grown: s.kids.length - b.kidList.length,
       nanny: b.nanny,
@@ -956,8 +969,53 @@
     };
   }
 
+  // ---------- Экран «Домохозяйство» ----------
+  // Чистое представление бюджета года (режим 'full'); в 'v1' — null. Каждая строка — годовая сумма из budget,
+  // month — она же / 12, share — доля дохода семьи. Строки с нулём не попадают. Состояние и RNG не трогаются.
+  function householdScreen(s) {
+    if (!familyFull(s)) return null;
+    const T = D.HOUSEHOLD_TEXT, L = T.rows, N = T.notes;
+    const b = budget(s), cr = care(s);
+    const mk = (id, label, note, year) => ({ id, label, note: note || '', year, month: round(year / 12) });
+    const flows = b.flowList || [];
+    const income = [
+      mk('self', L.self, careNote(cr.self), b.salary),
+      s.partner ? mk('partner', L.partner, careNote(cr.partner), b.partner) : null,
+      mk('extra', L.extra, '', b.extra),
+      ...flows.filter((f) => f.dir > 0).map((f) => mk('flow', f.label, '', f.amount)),
+    ].filter((r) => r && r.year !== 0);
+    const share = (year) => (b.income > 0 ? year / b.income : null);
+    const kids = mk('kids', L.kids, '', b.kids);
+    kids.sub = [
+      ...b.kidList.map((k) => mk('kid', T.kid(k.age), k.stage, k.cost)),
+      ...(b.nanny ? [mk('nanny', L.nanny, '', b.nanny)] : []),
+    ];
+    const housingNote = s.home ? (b.mortgage > 0 ? N.homeMortgage : N.home) : N.rent;
+    const spend = [
+      mk('living', L.living, D.LIFESTYLES[s.lifestyle].name, b.living),
+      mk('housing', L.housing, housingNote, b.housing + b.mortgage),
+      kids,
+      ...flows.filter((f) => f.dir < 0).map((f) => mk('flow', f.label, '', f.amount)),
+      mk('car', L.car, '', b.car),
+      mk('insurance', L.insurance, '', b.insurance),
+      mk('loans', L.loans, b.mortgage > 0 ? N.loans : '', b.loans - b.mortgage),
+    ].filter((r) => r.year !== 0);
+    spend.forEach((r) => { r.share = share(r.year); if (!r.sub) r.sub = []; });
+    const kidsHere = b.kidList.length;
+    const who = (s.partner ? T.couple : T.alone) + (kidsHere ? ' · ' + T.kidsCount(kidsHere) : '');
+    const spendYear = b.expenses + b.loans;
+    return {
+      head: { who, age: s.age },
+      income: { rows: income, year: b.income, month: round(b.income / 12) },
+      spend: { rows: spend, year: spendYear, month: round(spendYear / 12), share: share(spendYear) },
+      left: { year: b.balance, month: round(b.balance / 12) },
+      spendToggle: spendToggle(s),
+      plansToggle: plansToggle(s),
+    };
+  }
+
   const Engine = {
-    newGame, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView,
+    newGame, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
     netWorth, totalDebt, consumerDebt, assets, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,
     CONFIG: C,
   };
