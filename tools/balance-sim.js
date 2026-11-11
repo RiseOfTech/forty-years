@@ -129,6 +129,7 @@ const TOL = 0.3;
 const MIN_CHRONIC_COVERAGE = 0.7;
 const MIN_START_COVERAGE = 0.5;   // критерий 6: сценарий проходим
 const MAX_TWO_DIVORCES = 0.05;    // критерий 8: нет спирали «развод → стресс → развод»
+const LOSS_BAND = [0.02, 0.10];   // критерий 9: доля партий базовых ботов с утратой партнёра
 
 // Проверка данных стран с режимами. Возвращает список ошибок «страна, строка: что не так».
 function validateCountries() {
@@ -181,6 +182,20 @@ function integrity(s) {
       if (!Number.isFinite(p.personal)) return 'partner.personal=' + p.personal;
       if (!Number.isFinite(p.earned.self) || !Number.isFinite(p.earned.partner)) return 'partner.earned=' + JSON.stringify(p.earned);
     }
+    // здоровье: суммы в истории болезней и утрат конечные и не отрицательные, после утраты партнёра нет
+    const hl = s.health;
+    const bad = (x) => !Number.isFinite(x) || x < 0;
+    for (let i = 0; i < hl.ill.length; i++) {
+      const x = hl.ill[i];
+      if (bad(x.cost) || bad(x.lost)) return `health.ill[${i}]: cost=${x.cost}, lost=${x.lost}`;
+    }
+    for (let i = 0; i < hl.losses.length; i++) {
+      const x = hl.losses[i];
+      if (bad(x.payout) || bad(x.mortgage) || bad(x.partnerSalary)) return `health.losses[${i}]=` + JSON.stringify(x);
+    }
+    // год утраты только что прожит (запись с возрастом прошлого года), а партнёр есть
+    const last = hl.losses[hl.losses.length - 1];
+    if (last && last.age === s.age - 1 && s.partner) return 'партнёр есть после утраты';
   }
   if (s.cash < -1) return 'cash<0 (' + s.cash + ')';
   return null;
@@ -223,7 +238,8 @@ function screenCheck(s) {
 }
 
 // Общая разумная политика событий: отказ от сомнительного, без лишних трат и кредитов
-const SAFE = /Сидит партнёр|как обычно|Отказ|Пропуст|Не покуп|Положить трубку|Ничего не делать|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Пока продолжу|Понятно|Задуматься|Заплатить|Лечиться по ДМС|Платная клиника|Помочь частично|Просто расписаться|Пока подождём|Согласиться|Реструктуризация|Без договора|Продать и поделить/;
+// здоровье: платная клиника или ДМС, выплата после утраты — на вклад, малыш без партнёра — няня
+const SAFE = /Сидит партнёр|Оставить деньги на вкладе|Няня|как обычно|Отказ|Пропуст|Не покуп|Положить трубку|Ничего не делать|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Пока продолжу|Понятно|Задуматься|Заплатить|Лечиться по ДМС|Платная клиника|Помочь частично|Просто расписаться|Пока подождём|Согласиться|Реструктуризация|Без договора|Продать и поделить/;
 function pickSafe(ev, prefer) {
   const ok = (c) => !c.disabled;
   let i = prefer ? ev.choices.findIndex((c) => ok(c) && prefer.test(c.label)) : -1;
@@ -341,6 +357,15 @@ const FAMILY_BOTS = {
     prefer: /Подписать договор/,
     year: investorYear,
   },
+  lifeInsured: {
+    desc: 'как investor, но страховка жизни включена всю партию',
+    family: (s) => { if (!s.health.life) E.act(s, 'lifeInsurance'); },
+    year: investorYear,
+  },
+  noCushion: {
+    desc: 'как investor, но без подушки: все свободные деньги в акции',
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); investRest(s); },
+  },
 };
 const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS);
 const familyFull = (country) => D.COUNTRIES[country].family === 'full';
@@ -404,6 +429,7 @@ function playGame(botName, country, start, seed) {
     if (b) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${b}`);
   }
   ctx.kids = s.kids.length;
+  ctx.cardYears = s.stats.cardYears;
   return { final: s.final, ctx };
 }
 
@@ -454,6 +480,10 @@ function runCountry(country, start, runs, seed) {
     const divs = f.flatMap((x) => x.divorces || []);
     rows[name].divorced = f.filter((x) => x.divorces && x.divorces.length).length / runs;
     rows[name].divorceCost = divs.length ? divs.reduce((a, d) => a + d.cost, 0) / divs.length : 0;
+    // здоровье: партии с утратой — медиана капитала, среднее число лет с кредиткой, число партий
+    const lost = games.filter((g) => g.final.losses && g.final.losses.length);
+    rows[name].loss = { n: lost.length, nw: lost.length ? med(lost.map((g) => g.final.netWorthReal)) : null,
+      card: lost.length ? lost.reduce((a, g) => a + g.ctx.cardYears, 0) / lost.length : null };
     // события в год считаются по базовым ботам, чтобы семейные боты не сдвигали оценку длины хода
     if (BASE_BOTS[name]) all.push(...games.map((g) => Object.assign(g, { bot: name })));
   }
@@ -465,7 +495,7 @@ function runCountry(country, start, runs, seed) {
   const L = (k) => all.reduce((a, g) => a + g.ctx.load[k], 0) / years;
   const load = { news: L('news'), dec: L('dec'), toast: L('toast'), dec3: L('dec3'), now2: L('now2') };
   const family = familyFull(country);
-  return { rows, best, runs, events, load, family, marriage: family ? marriageStats(all) : null,
+  return { rows, best, runs, events, load, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
     regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
 }
 
@@ -484,6 +514,16 @@ function marriageStats(games) {
     q[(n ? 'split' : 'kept') + (rich ? 'Rich' : 'Poor')]++;
   }
   return { quad: q, median: m, divorced: divorced / games.length, two: two / games.length, twoNoSpender: ns ? twoNs / ns : 0, n: games.length };
+}
+
+// Здоровье базовых ботов: тяжёлых болезней за партию, доли партий с инвалидностью и с утратой партнёра (критерий 9)
+function healthStats(games) {
+  const n = games.length;
+  const ill = games.reduce((a, g) => a + (g.final.ill || []).length, 0) / n;
+  const disabled = games.filter((g) => (g.final.ill || []).some((x) => x.outcome === 'disabled')).length / n;
+  const loss = games.filter((g) => (g.final.losses || []).length).length / n;
+  const sudden = games.filter((g) => (g.final.losses || []).some((x) => x.cause === 'sudden')).length / n;
+  return { ill, disabled, loss, sudden, n };
 }
 
 function printCountryHead(id) {
@@ -510,6 +550,13 @@ function printCountry(id, start, r) {
     console.log(`браки базовых ботов (медиана капитала ${fmtM(mq.median)}): без развода и ≥ медианы ${pc(Q.keptRich)}, без развода и ниже ${pc(Q.keptPoor)}, ` +
       `развод и ≥ медианы ${pc(Q.splitRich)}, развод и ниже ${pc(Q.splitPoor)}; с разводом ${Math.round(mq.divorced * 100)}%, ` +
       `с двумя и больше ${(mq.two * 100).toFixed(1).replace('.', ',')}% (без spender ${(mq.twoNoSpender * 100).toFixed(1).replace('.', ',')}%)`);
+    const hs = r.health, p1 = (x) => (x * 100).toFixed(1).replace('.', ',') + '%';
+    console.log(`здоровье базовых ботов: тяжёлых болезней за партию ${hs.ill.toFixed(2).replace('.', ',')}, партий с инвалидностью ${p1(hs.disabled)}, ` +
+      `с утратой партнёра ${p1(hs.loss)} (внезапной ${p1(hs.sudden)})`);
+    console.log('в партиях с утратой (медиана капитала / лет с кредиткой / партий): ' + ['investor', 'lifeInsured', 'noCushion'].map((name) => {
+      const x = r.rows[name].loss;
+      return `${name} ${x.n ? fmtM(x.nw) : '—'} / ${x.n ? x.card.toFixed(1).replace('.', ',') : '—'} / ${x.n}`;
+    }).join(', '));
   }
   console.log(`событий в год (базовые боты): ${r.events.perYear.toFixed(2).replace('.', ',')}` + (r.family ? `, из них семейных ${r.events.family.toFixed(2).replace('.', ',')}` : ''));
   if (start === 'graduate') {
@@ -570,6 +617,13 @@ function criteria(all) {
     (empty.length ? 'пустые: ' + empty.join(', ') + '; ' : '') + famIds.map((c) => `${c}: ` + Object.keys(QN).map((k) => res[c].marriage.quad[k]).join('/')).join(', '));
   add(`8. партий с двумя разводами и больше ≤ ${MAX_TWO_DIVORCES * 100}% (базовые боты без spender)`, famIds.every((c) => res[c].marriage.twoNoSpender <= MAX_TWO_DIVORCES),
     famIds.map((c) => `${c}: ${(res[c].marriage.twoNoSpender * 100).toFixed(1)}% (со spender ${(res[c].marriage.two * 100).toFixed(1)}%)`).join(', '));
+  // 9: утрата партнёра у базовых ботов — в коридоре в каждой стране с полной семьёй, в Сырьевой чаще, чем в Стабильной
+  const lossOf = (c) => res[c].health.loss;
+  const outBand = famIds.filter((c) => lossOf(c) < LOSS_BAND[0] || lossOf(c) > LOSS_BAND[1]);
+  const order9 = !res.commodity || !res.stable || lossOf('commodity') > lossOf('stable');
+  add(`9. утрата партнёра у базовых ботов ${LOSS_BAND[0] * 100}–${LOSS_BAND[1] * 100}% и в Сырьевой чаще, чем в Стабильной`, outBand.length === 0 && order9,
+    (outBand.length ? 'вне коридора: ' + outBand.map((c) => `${D.COUNTRIES[c].name} ${(lossOf(c) * 100).toFixed(1)}%`).join(', ') + '; ' : '') +
+    (order9 ? '' : 'в Сырьевой не чаще, чем в Стабильной; ') + famIds.map((c) => `${c}: ${(lossOf(c) * 100).toFixed(1)}%`).join(', '));
   return out;
 }
 
