@@ -177,6 +177,12 @@ function laneDebtCheck(s) {
 function integrity(s) {
   for (const k of ['cash', 'deposit', 'stocks', 'card', 'salary', 'happiness', 'priceIndex']) if (!Number.isFinite(s[k])) return k + '=' + s[k];
   for (const l of s.loans) if (!Number.isFinite(l.balance)) return 'loan «' + l.name + '»=' + l.balance;
+  // цена покупки вклада и акций: конечна, ≥ 0, 0 при нулевой стоимости
+  for (const k of ['deposit', 'stocks']) {
+    const c = s.cost && s.cost[k];
+    if (!Number.isFinite(c) || c < 0) return `cost.${k}=${c}`;
+    if (s[k] < 1 && c !== 0) return `cost.${k}=${c} при ${k}=${s[k]}`;
+  }
   // после endYear долг ленты обнулён, у кредитов нет месяца ленты
   const ld = laneDebtCheck(s);
   if (ld) return ld;
@@ -404,11 +410,44 @@ const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS);
 const familyFull = (country) => D.COUNTRIES[country].family === 'full';
 const botsFor = (country) => Object.keys(familyFull(country) ? BOTS : BASE_BOTS);
 
+// Нагрузка планирования (вне критериев). Решение — действие бота, изменившее состояние: успешный вызов E.act, кроме
+// повторного выбора уже выбранного уровня, и поиск работы без успеха (он тоже тратит попытку). Счётчик оборачивает E.act
+// на время шага 2 и снимается в stop().
+const SAME = {
+  lifestyle: (s, x) => s.lifestyle === x,
+  kidSpend: (s, x) => !!s.household && s.household.kidSpend === x,
+  kidPlans: (s, x) => !!s.household && s.household.kidPlans === x,
+  parentHelp: (s, x) => !!s.parents && s.parents.help === x,
+};
+function planCounter(s) {
+  const act = E.act;
+  const c = { n: 0, stop: () => { E.act = act; } };
+  E.act = (st, name, ...args) => {
+    const same = st === s && SAME[name] && SAME[name](st, args[0]);
+    const job0 = st.cooldowns.job;
+    const r = act(st, name, ...args);
+    if (st === s && !same && (r.ok || (name === 'jobHunt' && st.cooldowns.job !== job0))) c.n++;
+    return r;
+  };
+  return c;
+}
+// Переводы хода совпали с прошлым ходом по видам и порядку, доли — с точностью 0,1: с кнопкой «Как в прошлом году»
+// они — одно решение
+function sameAsLast(s) {
+  const a = s.plan.moves, b = s.lastPlan;
+  return a.length > 0 && a.length === b.length && a.every((m, i) => m.act === b[i].act && Math.abs(m.share - b[i].share) <= 0.1 + 1e-9);
+}
+function planLoad(s, ctx, n) {
+  const rep = sameAsLast(s) ? n - (s.plan.moves.length - 1) : n;
+  ctx.load.plan += n; ctx.load.planRep += rep;
+  if (rep > 3) ctx.load.plan3++;
+}
+
 function playGame(botName, country, start, seed) {
   const bot = BOTS[botName];
   const s = E.newGame(seed, { country, start, difficulty: 'novice' });
   const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [], events: 0, familyEvents: 0, years: 0, kidHint: 0,
-    load: { news: 0, dec: 0, toast: 0, dec3: 0, now2: 0 } };
+    load: { news: 0, dec: 0, toast: 0, dec3: 0, now2: 0, plan: 0, planRep: 0, plan3: 0 } };
   const where = `${botName}/${country}/${start}/сид ${seed}`;
   const fail = (age, msg) => { throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${msg}`); };
   let guard = 0;
@@ -425,13 +464,17 @@ function playGame(botName, country, start, seed) {
     if (tl) fail(age, tl);
     guard = 0;
     // 1. новости года по порядку
-    let ev;
-    while ((ev = E.currentEvent(s)) && ev.kind === 'news') { ctx.load.news++; solve(ev); }
+    let ev, news = 0;
+    while ((ev = E.currentEvent(s)) && ev.kind === 'news') { ctx.load.news++; news++; solve(ev); }
     if (s.phase !== 'plan') fail(age, `после новостей фаза ${s.phase}`);
-    // 2. планирование: обучение, поиск работы, семья, деньги
-    if (bot.career !== false) career(s, ctx);
-    if (bot.family) bot.family(s);
-    bot.year(s, ctx);
+    // 2. планирование: обучение, поиск работы, семья, деньги; решения считаются вокруг E.act
+    const counter = planCounter(s);
+    try {
+      if (bot.career !== false) career(s, ctx);
+      if (bot.family) bot.family(s);
+      bot.year(s, ctx);
+    } finally { counter.stop(); }
+    planLoad(s, ctx, news + counter.n);
     ctx.years++;
     // экран «Домохозяйство» и подсказка о детях — по бюджету после планирования
     if (s.household) {
@@ -532,7 +575,7 @@ function runCountry(country, start, runs, seed) {
   const events = { perYear: all.reduce((a, g) => a + g.ctx.events, 0) / years, family: all.reduce((a, g) => a + g.ctx.familyEvents, 0) / years };
   // нагрузка событиями на ленте (базовые боты): новости, решения (без уведомлений) и уведомления в год, доли тяжёлых лет
   const L = (k) => all.reduce((a, g) => a + g.ctx.load[k], 0) / years;
-  const load = { news: L('news'), dec: L('dec'), toast: L('toast'), dec3: L('dec3'), now2: L('now2') };
+  const load = { news: L('news'), dec: L('dec'), toast: L('toast'), dec3: L('dec3'), now2: L('now2'), plan: L('plan'), planRep: L('planRep'), plan3: L('plan3') };
   const family = familyFull(country);
   return { rows, best, runs, events, load, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
     parents: family ? parentStats(all) : null,
@@ -631,6 +674,8 @@ function printCountry(id, start, r) {
     const L = r.load;
     console.log(`нагрузка (базовые боты, вне критериев): новостей в год ${n(L.news)}, решений на ленте ${n(L.dec)}, уведомлений ${n(L.toast)}; ` +
       `лет с ≥3 решениями ${p(L.dec3)}, лет с ≥2 «сейчас» ${p(L.now2)}`);
+    console.log(`нагрузка планирования (базовые боты, вне критериев): решений за ход ${n(L.plan)} без повтора, ${n(L.planRep)} с «Как в прошлом году»; ` +
+      `ходов с >3 решениями с повтором ${p(L.plan3)} (ориентир ≤ 3 за ход)`);
   }
   // «Должник»: медиана возраста, в котором бот сам закрыл стартовый долг (только по закрывшим), и доля партий без закрытия
   if (start === 'debtor') {
