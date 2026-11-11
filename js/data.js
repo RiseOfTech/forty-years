@@ -366,7 +366,7 @@
       lesson: 'До пенсии 27 лет: у сложного процента меньше времени, а обязательств больше.',
       init(s, g) {
         s.age = this.ages[0];
-        s.salary = this.salary; s.cash = this.cash; s.deposit = this.deposit;
+        s.salary = this.salary; s.cash = this.cash; g.put('deposit', this.deposit);
         if (g.familyFull()) {
           // полная семья: зарплата партнёра по правилу брака, крепость одним rand; брак уже идёт — личной доли нет,
           // квартира общая; ребёнок ходит в гос. сад, с ним сидел партнёр
@@ -431,7 +431,38 @@
     { id: 'expert', name: 'Эксперт', level: 4, available: false, desc: 'Стройка, сдача квартиры в аренду, крипта' },
   ];
   // Минимальный уровень действия: { <действие>: <уровень> }. Нет в списке — уровень 1 («Новичок»).
-  const ACTION_LEVELS = {};
+  const ACTION_LEVELS = { repeatPlan: 1 };
+
+  // ---------- Портфель ----------
+  // Группы панели «Портфель» по порядку; «Долги» (кредитка и кредиты) строит сводка движка
+  const PORTFOLIO_GROUPS = [
+    { id: 'hand', name: 'Под рукой' }, { id: 'protect', name: 'Защита' },
+    { id: 'growth', name: 'Рост' }, { id: 'debt', name: 'Долги' },
+  ];
+  // Реестр инструментов: группа, название, значок, термин словаря, минимальный уровень, действия строки;
+  // when: 'home' — строка только при своей квартире. Следующие change этапа 3 добавляют строки сюда.
+  const INSTRUMENTS = {
+    cash:    { group: 'hand',    name: 'Наличные',     icon: '💵', term: null,       level: 1, actions: [] },
+    deposit: { group: 'protect', name: 'Вклад',        icon: '🏦', term: 'deposit',  level: 1, actions: ['deposit', 'withdraw'] },
+    stocks:  { group: 'growth',  name: 'Индекс акций', icon: '📈', term: 'stocks',   level: 1, actions: ['buyStocks', 'sellStocks'] },
+    home:    { group: 'growth',  name: 'Квартира',     icon: '🏠', term: 'mortgage', level: 1, actions: [], when: 'home' },
+  };
+  const PORTFOLIO_TEXT = {
+    title: 'Портфель', year: 'за год', all: 'всего', amount: 'Сумма, ₽', cash: 'Наличных',
+    assets: 'активы', debts: 'долги', noDebt: 'Долгов нет', card: 'Кредитка', cardIcon: '💳', loanIcon: '🧾',
+    live: 'Год идёт: только просмотр',
+    actions: { deposit: 'положить', withdraw: 'снять', buyStocks: 'купить', sellStocks: 'продать', payCard: 'погасить', prepay: 'погасить' },
+    hints: { prepay: 'Погасить досрочно суммой из поля «Сумма» в «Портфеле»', payCard: 'Погасить кредитку суммой из поля «Сумма»' },
+    notes: { cash: '0%', stocks: 'индекс', home: 'своя', loan: (rate, payment) => `${fmt.pct(rate)}, ${fmt.money(payment)}/год` },
+    // «Как в прошлом году»: кнопка, подсказка со списком шагов, отказы и подписи выполненного
+    repeat: 'Как в прошлом году',
+    repeatHint: 'Повторить переводы прошлого хода теми же долями от наличных',
+    repeatNone: 'В прошлом году переводов не было',
+    repeatUsed: 'Уже повторено в этом году',
+    repeatNothing: 'Сейчас ни один из прошлогодних переводов невозможен',
+    moves: { payCard: 'погасить кредитку', deposit: 'на вклад', buyStocks: 'купить индекс' },
+    moveDone: { payCard: 'по кредитке', deposit: 'на вклад', buyStocks: 'в индекс' },
+  };
 
   const LIFESTYLES = [
     { id: 'frugal',  name: 'Экономный',   mult: 0.65, housing: 0.8, happy: -10, desc: 'Готовишь дома, без лишних трат' },
@@ -492,12 +523,12 @@
       },
       choices: (s) => s.stocks > 0 ? [
         { label: 'Продать все акции, пока не стало хуже', run: (s, g) => {
-          const v = s.stocks; s.cash += v; s.stocks = 0; s.stats.panicSold++;
+          const v = s.stocks; s.cash += v; g.take('stocks', v); s.stats.panicSold++;
           g.happy(2);
           return `Акции проданы за ${money(v)}. Убыток зафиксирован навсегда: если рынок восстановится, это будет уже без тебя.`;
         } },
         { label: 'Ничего не делать и ждать', run: (s, g) => { g.happy(-3); return 'Нервно, но ты держишь. Бумажный убыток остаётся бумажным, пока акции не проданы.'; } },
-        { label: 'Докупить акций на «распродаже»', note: 'Переведи деньги в панели «Деньги»', run: (s, g) => { s.flags.boughtDip = true; return 'Хладнокровно. Переведи свободные деньги в акции в панели «Деньги»: сейчас они дешевле обычного.'; } },
+        { label: 'Докупить акций на «распродаже»', note: 'Переведи деньги в панели «Портфель»', run: (s, g) => { s.flags.boughtDip = true; return 'Хладнокровно. Переведи свободные деньги в акции в панели «Портфель»: сейчас они дешевле обычного.'; } },
       ] : [
         { label: 'Понятно', run: () => 'У тебя нет акций, но кризис ударит по зарплатам и ценам. Проверь подушку безопасности.' },
       ],
@@ -535,7 +566,7 @@
         { label: 'Банкротство', note: 'Долги спишут, но заберут все сбережения и акции; кредиты не дадут 5 лет', run: (s, g) => {
           const debt = s.card + s.loans.filter((l) => l.kind !== 'mortgage').reduce((a, l) => a + l.balance, 0);
           const seized = s.cash + s.deposit + s.stocks;
-          s.cash = 0; s.deposit = 0; s.stocks = 0; s.card = 0;
+          s.cash = 0; g.take('deposit', s.deposit); g.take('stocks', s.stocks); s.card = 0;
           if (s.stats.startCard && s.stats.startCardFreeAge == null) s.stats.startCardLost = true;   // стартовый долг «Должника» закрыт не сам
           s.loans = s.loans.filter((l) => l.kind === 'mortgage');
           s.flags.bankruptYear = s.year; s.stats.bankrupt = (s.stats.bankrupt || 0) + 1; g.happy(-15);
@@ -567,7 +598,7 @@
       choices: () => [
         { label: 'Перевести деньги на «безопасный счёт»', run: (s, g) => {
           let lost = Math.min(s.cash + s.deposit, g.r(500000));
-          const fromDep = Math.min(s.deposit, lost); s.deposit -= fromDep; s.cash -= (lost - fromDep);
+          const fromDep = Math.min(s.deposit, lost); g.take('deposit', fromDep); s.cash -= (lost - fromDep);
           s.stats.scams++; g.happy(-8);
           return `«Безопасный счёт» принадлежал мошенникам. Потеряно ${money(lost)}.`;
         } },
@@ -772,7 +803,7 @@
       choices: (s, g, p) => [
         { label: 'Купить квартиру', disabled: s.cash + s.deposit < p.price * 0.2, note: s.cash + s.deposit < p.price * 0.2 ? 'Не хватает на первый взнос' : 'Взнос со счёта и вклада', run: (s, g, p) => {
           const down = Math.round(p.price * 0.2);
-          if (s.cash < down) { const need = down - s.cash; s.deposit -= need; s.cash += need; }
+          if (s.cash < down) { const need = down - s.cash; g.take('deposit', need); s.cash += need; }
           g.buyHome(down, 0.06); g.happy(5);
           return 'Поздравляем со своей квартирой! Аренда больше не нужна, но впереди 20 лет платежей.';
         } },
@@ -1058,7 +1089,7 @@
       init: (s, g) => ({ amount: Math.round(g.homePrice() * CONFIG.minDown / 1000) * 1000 }),
       text: (s, g, p) => `Родители предлагают помочь с первым взносом за квартиру: ${money(p.amount)} — пятая часть её цены. Это подарок, а не долг, и он останется твоим личным.`,
       choices: () => [
-        { label: 'Принять помощь', note: 'Деньги на счёт, квартиру можно купить в панели «Деньги»', run: (s, g, p) => { g.gain(p.amount); g.addPersonal(p.amount); s.parents.gift = true; g.happy(3); return `${money(p.amount)} на счёте. Самое время присмотреть квартиру.`; } },
+        { label: 'Принять помощь', note: 'Деньги на счёт, квартиру можно купить в «Крупных решениях»', run: (s, g, p) => { g.gain(p.amount); g.addPersonal(p.amount); s.parents.gift = true; g.happy(3); return `${money(p.amount)} на счёте. Самое время присмотреть квартиру.`; } },
         { label: 'Отказаться, спасибо', run: (s) => { s.parents.gift = true; return 'Родители не настаивают. Копить на квартиру своими силами — тоже решение.'; } },
       ],
       lesson: 'Помощь родителей с первым взносом — огромная фора: она экономит годы накоплений и аренды. Но квартира в ипотеке — всё равно долг на 20 лет, и решать, когда её покупать, лучше по своему бюджету, а не по подарку.',
@@ -1338,6 +1369,7 @@
     { id: 'keyRate', term: 'Ключевая ставка', text: 'Ставка центробанка. От неё зависят проценты по вкладам и кредитам. Когда инфляция высокая, ЦБ поднимает ставку: кредиты дорожают, вклады становятся выгоднее.' },
     { id: 'deposit', term: 'Вклад', text: 'Деньги в банке под процент. Надёжно (вклады застрахованы до 1,4 млн ₽ в одном банке) и можно быстро снять. Но доходность обычно лишь немного выше инфляции.' },
     { id: 'stocks', term: 'Акции и индексный фонд', text: 'Акция — доля в компании. Индексный фонд — «корзина» из сотен компаний сразу. В долгую он в среднем растёт быстрее инфляции, но может сильно падать в отдельные годы.' },
+    { id: 'cost', term: 'Цена покупки и прибыль', text: 'Цена покупки — сколько денег вложено в позицию. Прибыль — разница между тем, сколько позиция стоит сейчас, и ценой покупки. Если продать часть, цена покупки уменьшается на ту же долю (по средней цене). «За год» — что принёс рынок с прошлого хода: проценты, рост или падение акций и квартиры. Прибыль считается в рублях этого года, без поправки на инфляцию: реальный капитал — в карточке «Капитал».' },
     { id: 'diversification', term: 'Диверсификация', text: '«Не клади все яйца в одну корзину». Чем больше разных активов, тем меньше вред от провала одного из них. Индексный фонд — уже диверсифицированный портфель.' },
     { id: 'compound', term: 'Сложный процент', text: 'Проценты начисляются и на проценты. 100 тыс под 7% в год через 10 лет станут ~197 тыс, через 30 лет ~761 тыс, через 40 лет ~1,5 млн. Время — главный ингредиент.' },
     { id: 'cushion', term: 'Подушка безопасности', text: 'Запас на 3–6 месяцев расходов на вкладе или счёте. Нужна на случай потери работы, болезни или поломки, чтобы не влезать в долги.' },
@@ -1358,5 +1390,5 @@
     { id: 'happiness', term: 'Счастье (в игре)', text: 'Растёт от комфорта, семьи, своего жилья и спокойствия за деньги. Падает от долгов и стресса. Цель игры — не только капитал, но и хорошая жизнь.' },
   ];
 
-  root.GameData = { CONFIG, LIFESTYLES, EVENTS, MONTHS, TIMELINE_TEXT, SCAM_SECONDS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, FAMILY_TEXT, HOUSEHOLD_TEXT, MARRIAGE_TEXT, HEALTH_TEXT, PARENTS_TEXT, fmt };
+  root.GameData = { CONFIG, LIFESTYLES, EVENTS, MONTHS, TIMELINE_TEXT, SCAM_SECONDS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, PORTFOLIO_GROUPS, INSTRUMENTS, PORTFOLIO_TEXT, FAMILY_TEXT, HOUSEHOLD_TEXT, MARRIAGE_TEXT, HEALTH_TEXT, PARENTS_TEXT, fmt };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

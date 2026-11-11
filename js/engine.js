@@ -57,9 +57,13 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 10, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 11, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
+      // цена покупки вклада и акций (средняя цена); прибыль за год — рынок с прошлого хода (проценты, доходность, рост квартиры, обвал)
+      cost: { deposit: 0, stocks: 0 }, gains: { year: 0 },
+      // переводы хода из наличных ({ act, share }) для «Как в прошлом году»; lastPlan — переводы прошлого хода
+      plan: { moves: [], repeated: false }, lastPlan: [],
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
       lifestyle: 1, prevLifestyle: 1, lifestyleBoost: 0,
       home: null, rentMult: 1, loans: [], card: 0, insurance: false, nextLoanId: 1,
@@ -296,12 +300,22 @@
   const monthSpend = (s) => { const b = budget(s); return (b.expenses + b.loans) / 12; };
 
   // ---------- Деньги ----------
+  // Позиции вклада и акций (k — 'deposit' | 'stocks'): вне рынка всё изменение идёт через эти два помощника.
+  // Пополнение / покупка: стоимость и цена покупки растут на x.
+  function putTo(s, k, x) { s[k] += x; s.cost[k] += x; }
+  // Снятие / продажа: цена покупки уменьшается на ту же долю, что и стоимость (средняя цена).
+  function takeFrom(s, k, x) {
+    const v = s[k];
+    s.cost[k] = v > 0 ? s.cost[k] * (1 - x / v) : 0;
+    s[k] -= x;
+    if (s[k] < 1) s.cost[k] = 0;   // остаток от округления — позиции нет
+  }
   // Списать сумму: сначала наличные, потом вклад, остаток — на кредитку. Возвращает сумму на кредитке.
   function pay(s, amount) {
     let rest = round(amount);
     const fc = Math.min(s.cash, rest); s.cash -= fc; rest -= fc;
     if (rest > 0) {
-      const fd = Math.min(s.deposit, rest); s.deposit -= fd; rest -= fd;
+      const fd = Math.min(s.deposit, rest); takeFrom(s, 'deposit', fd); rest -= fd;
       if (fd > 0) log(s, `Не хватило наличных — снято со вклада ${money(fd)}.`, 'warn');
     }
     if (rest > 0) {
@@ -316,9 +330,9 @@
   function payHeavy(s, amount) {
     let rest = round(amount);
     const fc = Math.min(s.cash, rest); s.cash -= fc; rest -= fc;
-    const fd = Math.min(s.deposit, rest); s.deposit -= fd; rest -= fd;
+    const fd = Math.min(s.deposit, rest); takeFrom(s, 'deposit', fd); rest -= fd;
     if (fd > 0) log(s, `Не хватило наличных — снято со вклада ${money(fd)}.`, 'warn');
-    const fs = Math.min(s.stocks, rest); s.stocks -= fs; rest -= fs;
+    const fs = Math.min(s.stocks, rest); takeFrom(s, 'stocks', fs); rest -= fs;
     if (fs > 0) log(s, `Не хватило наличных и вклада — продано акций на ${money(fs)}.`, 'warn');
     return rest > 0 ? pay(s, rest) : 0;
   }
@@ -481,7 +495,7 @@
   // Выплата партнёру: наличные → вклад → акции → кредит. Продажа акций мимо ACTIONS.sellStocks (не паника).
   function payOut(s, amount) {
     let rest = round(amount);
-    const take = (k) => { const x = Math.min(s[k], rest); s[k] -= x; rest -= x; };
+    const take = (k) => { const x = Math.min(s[k], rest); if (k === 'cash') s[k] -= x; else takeFrom(s, k, x); rest -= x; };
     take('cash'); take('deposit'); take('stocks');
     if (rest > 0) addLoan(s, D.MARRIAGE_TEXT.payoutLoan, rest, s.macro.keyRate + C.mortgageSpread, M.payoutYears, 'payout');
     return rest;
@@ -589,7 +603,7 @@
       if (!was) {
         adult.salary = round(adult.salary * (H.disabledPay[0] + H.disabledPay[1] * rand(s)));
         if (self) hl.disabled = true; else adult.disabled = true;
-        if (hl.life) { payout = round(H.life.disability * salary0); s.deposit += payout; }
+        if (hl.life) { payout = round(H.life.disability * salary0); putTo(s, 'deposit', payout); }
       }
       s.happiness = clamp(s.happiness + H.disabledHappy, 0, 100);
       log(s, self ? 'После болезни — инвалидность: доход ниже навсегда.' : 'После болезни у партнёра — инвалидность: доход партнёра ниже навсегда.', 'bad');
@@ -632,14 +646,14 @@
     // выплата страховки жизни — на вклад; при repay — досрочно в ипотеку
     let repaid = 0;
     if (q.payout > 0) {
-      s.deposit += q.payout;
+      putTo(s, 'deposit', q.payout);
       log(s, `Страховка жизни выплатила ${money(q.payout)} на вклад.`, 'info');
       if (repay) {
         let left = Math.min(q.payout, mortgageOf(s));
         s.loans.filter((l) => l.kind === 'mortgage').forEach((l) => {
           const x = Math.min(l.balance, left); l.balance -= x; left -= x; repaid += x;
         });
-        s.deposit -= repaid;
+        takeFrom(s, 'deposit', repaid);
         s.loans = s.loans.filter((l) => l.kind !== 'mortgage' || l.balance >= 1);
         if (repaid > 0) log(s, `Из выплаты досрочно погашено ${money(repaid)} ипотеки.`, 'info');
       }
@@ -691,6 +705,10 @@
       // на ленте траты событий — как тяжёлый удар (наличные → вклад → акции → кредитка)
       pay: (x) => payEvent(s, x),
       gain: (x) => { s.cash += round(x); },
+      // вклад и акции вне рынка — с ценой покупки (k — 'deposit' | 'stocks'): put — пополнение, take — списание
+      put: (k, x) => { if (k !== 'deposit' && k !== 'stocks') throw new Error('put: ' + k); putTo(s, k, x); },
+      // списание не больше стоимости позиции: цена покупки не уходит в минус
+      take: (k, x) => { if (k !== 'deposit' && k !== 'stocks') throw new Error('take: ' + k); takeFrom(s, k, Math.min(x, s[k])); },
       happy: (d) => { s.happiness = clamp(s.happiness + d, 0, 100); },
       loan: (name, amount, rate, years, kind) => addLoan(s, name, amount, rate, years, kind || 'consumer'),
       buyHome: (down, rate) => buyHome(s, down, rate),
@@ -793,6 +811,7 @@
     const loss = round(s.stocks * m.stockShock);
     s.stocks += loss;
     m.stockLoss = loss;
+    s.gains.year += loss;
     log(s, `Кризис! Акции упали на ${pct(-m.stockShock, 0)}.`, 'bad');
   }
 
@@ -1036,6 +1055,9 @@
   }
 
   function startYear(s) {
+    // переводы прошлого хода — для «Как в прошлом году»; RNG не трогается
+    s.lastPlan = s.plan.moves;
+    s.plan = { moves: [], repeated: false };
     s.extraIncome = 0;
     genMacro(s);
     rollEvents(s);
@@ -1179,25 +1201,25 @@
     deposit(s, a) {
       a = Math.min(round(a), s.cash);
       if (!(a > 0)) return fail('Нет свободных наличных');
-      s.cash -= a; s.deposit += a;
+      s.cash -= a; putTo(s, 'deposit', a);
       return ok(`На вклад: ${money(a)}`);
     },
     withdraw(s, a) {
       a = Math.min(round(a), s.deposit);
       if (!(a > 0)) return fail('На вкладе пусто');
-      s.deposit -= a; s.cash += a;
+      takeFrom(s, 'deposit', a); s.cash += a;
       return ok(`Снято со вклада: ${money(a)}`);
     },
     buyStocks(s, a) {
       a = Math.min(round(a), s.cash);
       if (!(a > 0)) return fail('Нет свободных наличных');
-      s.cash -= a; s.stocks += a;
+      s.cash -= a; putTo(s, 'stocks', a);
       return ok(`Куплено акций: ${money(a)}`);
     },
     sellStocks(s, a) {
       a = Math.min(round(a), s.stocks);
       if (!(a > 0)) return fail('Акций нет');
-      s.stocks -= a; s.cash += a;
+      takeFrom(s, 'stocks', a); s.cash += a;
       if (s.macro.crisis) s.stats.panicSold++;
       return ok(`Продано акций: ${money(a)}`);
     },
@@ -1311,6 +1333,8 @@
       s.health.life = !s.health.life;
       return ok(s.health.life ? D.HEALTH_TEXT.lifeOn : D.HEALTH_TEXT.lifeOff);
     },
+    // «Как в прошлом году»: повтор переводов прошлого хода долями от текущих наличных
+    repeatPlan(s) { return repeatMoves(s); },
   };
 
   function act(s, name, ...args) {
@@ -1322,7 +1346,30 @@
     if (!fn) return fail('Неизвестное действие');
     const need = D.ACTION_LEVELS[name] || 1;
     if (need > levelOf(s)) return fail(`Откроется на уровне «${levelName(need)}»`);
-    return fn(s, ...args);
+    // переводы из наличных записываются долей от наличных — для «Как в прошлом году» (RNG и деньги не трогаются)
+    const cash0 = s.cash;
+    const r = fn(s, ...args);
+    if (r.ok && PLAN_MOVES.includes(name) && cash0 > 0) s.plan.moves.push({ act: name, share: (cash0 - s.cash) / cash0 });
+    return r;
+  }
+  // Переводы хода, которые повторяет «Как в прошлом году»
+  const PLAN_MOVES = ['payCard', 'deposit', 'buyStocks'];
+  // «Как в прошлом году»: переводы прошлого хода в том же порядке, каждый — та же доля от текущих наличных.
+  // Невозможный перевод пропускается; раз за ход; без случайных чисел.
+  function repeatMoves(s) {
+    const T = D.PORTFOLIO_TEXT;
+    if (s.plan.repeated) return fail(T.repeatUsed);
+    if (!s.lastPlan.length) return fail(T.repeatNone);
+    const done = [];
+    s.lastPlan.forEach((m) => {
+      const cash0 = s.cash;
+      const r = act(s, m.act, round(m.share * s.cash));
+      if (r.ok) done.push(`${T.moveDone[m.act]} ${money(cash0 - s.cash)}`);
+    });
+    if (!done.length) return fail(T.repeatNothing);
+    s.plan.repeated = true;
+    const msg = done.join(', ');
+    return ok(msg[0].toUpperCase() + msg.slice(1));
   }
 
   // ---------- Счастье ----------
@@ -1414,6 +1461,8 @@
     let homeGain = 0;
     if (s.home) { homeGain = round(s.home.value * m.houseGrowth); s.home.value += homeGain; }
     s.houseIndex *= 1 + m.houseGrowth;
+    // прибыль за год для портфеля: рынок этого года; обвал следующего года добавит applyShock
+    s.gains.year = depInt + stockGain + homeGain;
     rep.depInt = depInt; rep.stockGain = stockGain; rep.homeGain = homeGain;
     rep.loanInterest = round(loanInterest); rep.cardInt = cardInt;
     s.stats.interestPaid += (loanInterest + cardInt) / s.priceIndex;
@@ -1817,8 +1866,56 @@
     };
   }
 
+  // ---------- Портфель ----------
+  // Сводка панели «Портфель» (чтение, состояние и RNG не трогаются): активы, долги, чистый капитал, прибыль за год
+  // (рынок с прошлого хода) и всего (стоимость − цена покупки), группы с позициями и подытогами, данные повтора.
+  function portfolio(s) {
+    const T = D.PORTFOLIO_TEXT, lvl = levelOf(s), m = s.macro || {};
+    const live = s.phase === 'live';
+    const acts = (list, id) => (live ? [] : list.map((a) => (id != null ? { act: a, label: T.actions[a], id } : { act: a, label: T.actions[a] })));
+    const pos = {
+      cash: () => ({ value: s.cash, cost: null, note: T.notes.cash }),
+      deposit: () => ({ value: s.deposit, cost: s.cost.deposit, note: pct(m.depositRate || 0) }),
+      stocks: () => ({ value: s.stocks, cost: s.cost.stocks, note: T.notes.stocks }),
+      home: () => ({ value: s.home.value, cost: s.home.bought, note: T.notes.home }),
+    };
+    const rows = {};
+    Object.keys(D.INSTRUMENTS).forEach((id) => {
+      const I = D.INSTRUMENTS[id];
+      if (I.level > lvl || (I.when === 'home' && !s.home) || !pos[id]) return;
+      const p = pos[id]();
+      const gain = p.cost == null ? null : p.value - p.cost;
+      (rows[I.group] = rows[I.group] || []).push({ id, name: I.name, icon: I.icon, term: I.term, note: p.note,
+        value: p.value, cost: p.cost, gain, actions: acts(I.actions) });
+    });
+    // долги: кредитка (только при долге) и кредиты; стоимость со знаком минус
+    const debtRows = [];
+    if (s.card > 0) debtRows.push({ id: 'card', name: T.card, icon: T.cardIcon, term: 'card', note: pct((m.keyRate || 0) + C.cardSpread),
+      value: -s.card, cost: null, gain: null, actions: acts(['payCard']) });
+    s.loans.forEach((l) => debtRows.push({ id: 'loan' + l.id, name: l.name, icon: T.loanIcon, term: l.kind === 'mortgage' ? 'mortgage' : 'annuity',
+      note: T.notes.loan(l.rate, l.payment), value: -l.balance, cost: null, gain: null, actions: acts(['prepay'], l.id) }));
+    const total = assets(s), debt = totalDebt(s);
+    let gainAll = 0;
+    const groups = D.PORTFOLIO_GROUPS.map((g) => {
+      if (g.id === 'debt') {
+        const list = debtRows.length ? debtRows : [{ id: 'none', name: T.noDebt, icon: '', term: null, note: '', value: 0, cost: null, gain: null, actions: [], empty: true }];
+        return { id: g.id, name: g.name, total: -debt, rows: list };
+      }
+      const list = rows[g.id] || [];
+      list.forEach((r) => { if (r.gain != null) gainAll += r.gain; });
+      return { id: g.id, name: g.name, total: list.reduce((a, r) => a + r.value, 0), rows: list };
+    });
+    const moves = s.lastPlan.map((x) => ({ act: x.act, share: x.share, label: T.moves[x.act] }));
+    return {
+      total, debt, net: total - debt, real: (total - debt) / s.priceIndex, cash: s.cash,
+      gainYear: s.gains.year, gainAll, groups,
+      repeat: { can: !live && !s.over && !s.plan.repeated && moves.length > 0, used: s.plan.repeated, moves },
+      live,
+    };
+  }
+
   const Engine = {
-    newGame, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
+    newGame, portfolio, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
     // лента года: переход к ленте, бегунок, ближайшая остановка, истечение ложной срочности
     liveYear, advance, nextStop, timeoutEvent,
     netWorth, totalDebt, consumerDebt, assets, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,

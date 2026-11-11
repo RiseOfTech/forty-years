@@ -165,13 +165,51 @@ h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .hh .total small { font-weight: 400; }
 .hh + .btn-big { margin-top: 16px; }
 
-/* ---------- Деньги ---------- */
+/* ---------- Портфель ---------- */
+.cap-line { margin-top: 8px; }
+.pf-top { display: flex; align-items: center; gap: 6px; }
+.pf-head {
+  flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
+  border: 0; background: transparent; padding: 2px 0; text-align: left;
+}
+.pf-title { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
+.pf-sum { font-weight: 800; font-size: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pf-gains { display: flex; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.pf-gains span, .pf-gain { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pf-arrow { font-style: normal; color: var(--muted); margin-left: auto; }
+.pf.open .pf-top { margin-bottom: 12px; }
+.pf-repeat { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.pf-repeat .sub { margin-top: 0; }
+.pf-rep { padding: 6px 10px; font-size: 13.5px; }
+.pf-groups { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.pf-group { border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; }
+.pf-ghead {
+  width: 100%; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 8px 0;
+  font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); text-align: left;
+}
+.pf-ghead span { flex: 1; min-width: 0; }
+.pf-ghead b { color: var(--ink); font-size: 14px; text-transform: none; letter-spacing: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pf-ghead b.neg { color: var(--red); }
+.pf-ghead i { font-style: normal; }
+.pf-rows { border-top: 1px dashed var(--line); }
+.pf-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px 10px;
+  padding: 7px 0; border-bottom: 1px dashed var(--line);
+}
+.pf-row:last-child { border-bottom: 0; }
+.pf-name { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+.pf-val { font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
+.pf-row.debt .pf-val { color: var(--red); }
+.pf-gain { font-size: 13px; text-align: right; }
+.pf-acts { display: flex; gap: 4px; justify-content: flex-end; }
+.pf-acts .mini { margin-left: 0; padding: 3px 8px; font-size: 12.5px; }
+.pf-empty { grid-template-columns: 1fr; color: var(--muted); font-size: 13.5px; }
+
+/* ---------- Поле суммы ---------- */
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 input { border: 1.5px solid var(--line); border-radius: 10px; padding: 9px 11px; font-size: 16px; background: #fff; color: var(--ink); width: 100%; min-width: 0; font-variant-numeric: tabular-nums; }
 input:focus { outline: none; border-color: var(--accent); }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-.ops { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
-.ops .wide { grid-column: 1 / -1; }
 
 /* ---------- Решения ---------- */
 .decision { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px dashed var(--line); }
@@ -325,10 +363,15 @@ canvas { width: 100%; display: block; }
   .start-card { padding: 24px; }
   .start h1 { font-size: 36px; }
   .modal-card { padding: 20px; }
+  /* строка позиции: название и сумма сверху, прибыль и кнопки — строкой ниже во всю ширину */
+  .pf-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .pf-gain { grid-column: 2; }
+  .pf-acts { grid-column: 1 / -1; justify-content: flex-start; }
+  .pf-acts .mini { flex: 1 1 0; min-width: 0; padding: 6px 8px; font-size: 13px; }
 }
 @media (max-width: 400px) {
   .start { padding: 8px; }
   .start-card { padding: 16px 14px; border-radius: 16px; }
-  .ls-grid, .ops { grid-template-columns: 1fr; }
+  .ls-grid { grid-template-columns: 1fr; }
   .final-stats { grid-template-columns: 1fr; }
 }
