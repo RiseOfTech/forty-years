@@ -130,6 +130,7 @@ const MIN_CHRONIC_COVERAGE = 0.7;
 const MIN_START_COVERAGE = 0.5;   // критерий 6: сценарий проходим
 const MAX_TWO_DIVORCES = 0.05;    // критерий 8: нет спирали «развод → стресс → развод»
 const LOSS_BAND = [0.02, 0.10];   // критерий 9: доля партий базовых ботов с утратой партнёра
+const CARE_BAND = [0.30, 0.85];   // критерий 10: доля партий базовых ботов, где родителям нужен был уход
 
 // Проверка данных стран с режимами. Возвращает список ошибок «страна, строка: что не так».
 function validateCountries() {
@@ -196,6 +197,20 @@ function integrity(s) {
     // год утраты только что прожит (запись с возрастом прошлого года), а партнёр есть
     const last = hl.losses[hl.losses.length - 1];
     if (last && last.age === s.age - 1 && s.partner) return 'партнёр есть после утраты';
+    // родители: шаг из допустимых, возраст и траты конечные (траты ≥ 0), уход только в шаге care,
+    // уход своими силами только рядом, уход партнёра только при партнёре
+    const P = s.parents;
+    if (!P) return 'нет родителей в полной семье';
+    if (!['well', 'help', 'care', 'gone'].includes(P.state)) return 'parents.state=' + P.state;
+    if (!Number.isFinite(E.parentAge(s))) return 'возраст родителей=' + E.parentAge(s);
+    for (const k of ['parentSpent', 'parentLost', 'sandParents', 'sandKids', 'sandIncome']) if (bad(s.stats[k])) return `stats.${k}=${s.stats[k]}`;
+    if (bad(P.inherit)) return 'parents.inherit=' + P.inherit;
+    if (P.state === 'care' ? !['nurse', 'home', 'self', 'partner'].includes(P.care) : P.care != null) return `уход «${P.care}» при шаге ${P.state}`;
+    if ((P.care === 'self' || P.care === 'partner') && !P.near) return `уход своими силами (${P.care}) далеко от родителей`;
+    if (P.care === 'partner' && !s.partner) return 'уход партнёра без партнёра';
+    // бабушка и дедушка сидят с малышом только пока родители здоровы и рядом
+    const gran = s.kids.findIndex((k) => k.sitter === 'grandma' && s.year - k.born >= 0 && s.year - k.born < E.CONFIG.family.careYears);
+    if (gran >= 0 && !(P.state === 'well' && P.near)) return `kids[${gran}] с бабушкой при родителях ${P.state}${P.near ? '' : ', далеко'}`;
   }
   if (s.cash < -1) return 'cash<0 (' + s.cash + ')';
   return null;
@@ -239,7 +254,8 @@ function screenCheck(s) {
 
 // Общая разумная политика событий: отказ от сомнительного, без лишних трат и кредитов
 // здоровье: платная клиника или ДМС, выплата после утраты — на вклад, малыш без партнёра — няня
-const SAFE = /Сидит партнёр|Оставить деньги на вкладе|Няня|как обычно|Отказ|Пропуст|Не покуп|Положить трубку|Ничего не делать|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Пока продолжу|Понятно|Задуматься|Заплатить|Лечиться по ДМС|Платная клиника|Помочь частично|Просто расписаться|Пока подождём|Согласиться|Реструктуризация|Без договора|Продать и поделить/;
+// родители: помощь «как обычно», всплески частично, уход — сиделка, помощь со взносом принимают, родителям партнёра — частично
+const SAFE = /Сиделка|Принять помощь|Сидит партнёр|Оставить деньги на вкладе|Няня|как обычно|Отказ|Пропуст|Не покуп|Положить трубку|Ничего не делать|Обойтись|Старый|Всё в|Всё отлож|Вежливо|Остаться|Подать|Пока продолжу|Понятно|Задуматься|Заплатить|Лечиться по ДМС|Платная клиника|Помочь частично|Просто расписаться|Пока подождём|Согласиться|Реструктуризация|Без договора|Продать и поделить/;
 function pickSafe(ev, prefer) {
   const ok = (c) => !c.disabled;
   let i = prefer ? ev.choices.findIndex((c) => ok(c) && prefer.test(c.label)) : -1;
@@ -264,7 +280,7 @@ function topUpCushion(s) {
 }
 function investRest(s) { if (s.cash > 0) E.act(s, 'buyStocks', s.cash); }
 
-// Семейные события полной семьи: все боты решают их общей политикой (женятся при первой встрече, сидит партнёр, «как обычно»)
+// Семейные события полной семьи (в том числе родители): все боты решают их общей политикой (женятся при первой встрече, сидит партнёр, «как обычно»)
 const FAMILY_EVENTS = new Set(D.EVENTS.filter((e) => e.family === 'full').map((e) => e.id));
 
 // Базовые боты: различаются распоряжением деньгами; семья — по умолчанию (планы «не сейчас», траты «хорошо»)
@@ -365,6 +381,11 @@ const FAMILY_BOTS = {
   noCushion: {
     desc: 'как investor, но без подушки: все свободные деньги в акции',
     year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); investRest(s); },
+  },
+  selfCare: {
+    desc: 'как investor, но ухаживает за родителями сам (далеко — сиделка)',
+    prefer: /Ухаживаю я/,
+    year: investorYear,
   },
 };
 const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS);
@@ -484,6 +505,10 @@ function runCountry(country, start, runs, seed) {
     const lost = games.filter((g) => g.final.losses && g.final.losses.length);
     rows[name].loss = { n: lost.length, nw: lost.length ? med(lost.map((g) => g.final.netWorthReal)) : null,
       card: lost.length ? lost.reduce((a, g) => a + g.ctx.cardYears, 0) / lost.length : null };
+    // родители: партии, где был уход, — медиана капитала, средний доход, потерянный в уходе, число партий
+    const cared = games.filter((g) => g.final.parents && g.final.parents.peak === 'care');
+    rows[name].care = { n: cared.length, nw: cared.length ? med(cared.map((g) => g.final.netWorthReal)) : null,
+      lost: cared.length ? cared.reduce((a, g) => a + g.final.parents.lost, 0) / cared.length : null };
     // события в год считаются по базовым ботам, чтобы семейные боты не сдвигали оценку длины хода
     if (BASE_BOTS[name]) all.push(...games.map((g) => Object.assign(g, { bot: name })));
   }
@@ -496,6 +521,7 @@ function runCountry(country, start, runs, seed) {
   const load = { news: L('news'), dec: L('dec'), toast: L('toast'), dec3: L('dec3'), now2: L('now2') };
   const family = familyFull(country);
   return { rows, best, runs, events, load, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
+    parents: family ? parentStats(all) : null,
     regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
 }
 
@@ -524,6 +550,25 @@ function healthStats(games) {
   const loss = games.filter((g) => (g.final.losses || []).length).length / n;
   const sudden = games.filter((g) => (g.final.losses || []).some((x) => x.cause === 'sudden')).length / n;
   return { ill, disabled, loss, sudden, n };
+}
+
+// Родители у базовых ботов: доли партий с помощью (шаг help или дальше), уходом и утратой (критерий 10), средние траты
+// и наследство за партию, средний возраст игрока при начале ухода, нагрузка «сэндвича» — средняя по партиям доля дохода семьи
+// в 45–55 лет, ушедшая на детей и родителей
+function parentStats(games) {
+  const n = games.length;
+  const P = games.map((g) => g.final.parents).filter(Boolean);
+  const share = (f) => P.filter(f).length / n;
+  const ages = P.filter((x) => x.careAge != null).map((x) => x.careAge);
+  const sand = P.filter((x) => x.sandIncome > 0).map((x) => (x.sandParents + x.sandKids) / x.sandIncome);
+  const sandP = P.filter((x) => x.sandIncome > 0).map((x) => x.sandParents / x.sandIncome);
+  const avg = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+  return {
+    help: share((x) => x.peak !== 'well'), care: share((x) => x.peak === 'care'), gone: share((x) => x.goneAge != null),
+    spent: avg(P.map((x) => x.spent)), inherit: avg(P.map((x) => x.inherit)),
+    careAge: ages.length ? avg(ages) : null, careMid: ages.length ? ages.filter((a) => a >= 40 && a <= 58).length / ages.length : null,
+    sandwich: sand.length ? avg(sand) : null, sandParents: sandP.length ? avg(sandP) : null, n,
+  };
 }
 
 function printCountryHead(id) {
@@ -556,6 +601,14 @@ function printCountry(id, start, r) {
     console.log('в партиях с утратой (медиана капитала / лет с кредиткой / партий): ' + ['investor', 'lifeInsured', 'noCushion'].map((name) => {
       const x = r.rows[name].loss;
       return `${name} ${x.n ? fmtM(x.nw) : '—'} / ${x.n ? x.card.toFixed(1).replace('.', ',') : '—'} / ${x.n}`;
+    }).join(', '));
+    const ps = r.parents, p0 = (x) => (x == null ? '—' : Math.round(x * 100) + '%');
+    console.log(`родители (базовые боты): помощь ${p0(ps.help)}, уход ${p0(ps.care)}, утрата ${p0(ps.gone)}; траты за партию ${fmtM(ps.spent)}, ` +
+      `наследство ${fmtM(ps.inherit)}; начало ухода в среднем в ${ps.careAge == null ? '—' : ps.careAge.toFixed(0)} лет (в 40–58 — ${p0(ps.careMid)}); ` +
+      `«сэндвич» 45–55: дети и родители ${p0(ps.sandwich)} дохода семьи (родители ${p0(ps.sandParents)})`);
+    console.log('в партиях с уходом (медиана капитала / доход, потерянный в уходе / партий): ' + ['investor', 'selfCare'].map((name) => {
+      const x = r.rows[name].care;
+      return `${name} ${x.n ? fmtM(x.nw) : '—'} / ${x.n ? fmtM(x.lost) : '—'} / ${x.n}`;
     }).join(', '));
   }
   console.log(`событий в год (базовые боты): ${r.events.perYear.toFixed(2).replace('.', ',')}` + (r.family ? `, из них семейных ${r.events.family.toFixed(2).replace('.', ',')}` : ''));
@@ -624,6 +677,13 @@ function criteria(all) {
   add(`9. утрата партнёра у базовых ботов ${LOSS_BAND[0] * 100}–${LOSS_BAND[1] * 100}% и в Сырьевой чаще, чем в Стабильной`, outBand.length === 0 && order9,
     (outBand.length ? 'вне коридора: ' + outBand.map((c) => `${D.COUNTRIES[c].name} ${(lossOf(c) * 100).toFixed(1)}%`).join(', ') + '; ' : '') +
     (order9 ? '' : 'в Сырьевой не чаще, чем в Стабильной; ') + famIds.map((c) => `${c}: ${(lossOf(c) * 100).toFixed(1)}%`).join(', '));
+  // 10: уход за родителями у базовых ботов — в коридоре в каждой стране с полной семьёй, траты на родителей в Хронической выше, чем в Стабильной
+  const careOf = (c) => res[c].parents.care, spentOf = (c) => res[c].parents.spent;
+  const out10 = famIds.filter((c) => careOf(c) < CARE_BAND[0] || careOf(c) > CARE_BAND[1]);
+  const order10 = !res.chronic || !res.stable || spentOf('chronic') > spentOf('stable');
+  add(`10. уход за родителями у базовых ботов ${CARE_BAND[0] * 100}–${CARE_BAND[1] * 100}% и траты на родителей в Хронической выше, чем в Стабильной`, out10.length === 0 && order10,
+    (out10.length ? 'вне коридора: ' + out10.map((c) => `${D.COUNTRIES[c].name} ${(careOf(c) * 100).toFixed(1)}%`).join(', ') + '; ' : '') +
+    (order10 ? '' : 'в Хронической траты не выше, чем в Стабильной; ') + famIds.map((c) => `${c}: ${(careOf(c) * 100).toFixed(1)}%, ${fmtM(spentOf(c))}`).join(', '));
   return out;
 }
 

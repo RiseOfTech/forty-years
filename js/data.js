@@ -105,6 +105,8 @@
         self: { name: 'Сижу я', self: { emp: [0.3, 0.6, 0.6], career: 0 } },
         nanny: { name: 'Няня', nanny: 300000 },
         part: { name: 'Оба на неполный день', self: { emp: [0.8, 0.8, 0.8], career: 0.5 }, partner: { emp: [0.8, 0.8, 0.8], career: 0.5 } },
+        // родители игрока (здоровы и рядом): занятость взрослых не падает, оплачиваемого ухода нет; в опеке — жребий
+        grandma: { name: 'Бабушка и дедушка' },
       },
       // рождение: p = max(birthFloor, plans.birth · ageF); ageF = 1 до fullAge, линейно до lowF к zeroAge, после — lateF
       birthFloor: 0.002, birthFullAge: 35, birthZeroAge: 44, birthLowF: 0.1, birthLateF: 0.01, birthGap: 2,
@@ -129,7 +131,8 @@
         // слагаемые стресса года: долг по кредитке или потребкредиту, неполная занятость не из-за декрета,
         // вход экономики в плохой режим (только первый год), общий ребёнок младше babyAge, счастье ниже unhappyBelow
         // illness — тяжёлый диагноз игрока или партнёра в этом году (см. health)
-        stress: { debt: 2, jobless: 2, badRegime: 3, baby: 2, unhappy: 2, illness: 2 }, babyAge: 3, unhappyBelow: 40,
+        // parents — уход за родителями своими силами (игрока или партнёра, см. parents)
+        stress: { debt: 2, jobless: 2, badRegime: 3, baby: 2, unhappy: 2, illness: 2, parents: 2 }, babyAge: 3, unhappyBelow: 40,
         moods: { calm: 60, quarrels: 35 },   // крепость ≥ calm — «спокойно», ≥ quarrels — «бывают ссоры», ниже — «напряжённо»
         // шанс развода: (floor + k · max(0, (pivot − крепость) / pivot)²) · glue · кулдаун; при крепости 20 ≈ 8%
         floor: 0.005, k: 0.26, pivot: 45,
@@ -164,6 +167,41 @@
         life: { rate: [0.004, 0.012], rateAges: [30, 60], death: 3, disability: 1 },
         borrower: 0.008,          // страховка заёмщика: доля остатка застрахованной ипотеки в год
         survivorLabel: 'Пенсия по потере кормильца',
+      },
+      // родители игрока в режиме 'full': одна единица «родители». Суммы — в ценах старта, × нужда по достатку × нужда страны
+      // (COUNTRIES[].parents.need) × индекс цен. Возраст родителей = возраст игрока + gap.
+      parents: {
+        gap: [25, 8],             // gap = 25 + floor(8 · rand): 25–32 года
+        wealth: { poor: 0.3, middle: 0.5, rich: 0.2 },   // достаток при создании партии (один rand)
+        need: { poor: 1.0, middle: 0.6, rich: 0.15 },    // нужда по достатку
+        // шаги здоровья (A — возраст родителей): well → help: max(floor, k · (A − pivot));
+        // help → care: max(floor, k · (A − pivot)) · helpMult; care → gone: clamp(base + k · (A − pivot), min, max) · careMult;
+        // сразу к утрате (из well и help): (base + k · max(0, A − pivot)) · (help ? helpMult : 1)
+        wellStep: { k: 0.012, pivot: 60, floor: 0.005 },
+        helpStep: { k: 0.015, pivot: 68, floor: 0.01 },
+        careStep: { base: 0.15, k: 0.01, pivot: 80, min: 0.10, max: 0.50 },
+        sudden: { base: 0.002, k: 0.0015, pivot: 65 },
+        helpMult: { none: 1, some: 0.85, much: 0.8 },
+        careMult: { nurse: 0.85, home: 1, self: 0.9, partner: 0.9 },
+        // помощь в год, пока родителям нужна помощь (переключатель «Помощь родителям»)
+        help: {
+          none: { name: 'Не помогаем', amount: 0, desc: 'Помогать, когда попросят' },
+          some: { name: 'Помогаем', amount: 120000, desc: 'Каждый месяц' },
+          much: { name: 'Щедро', amount: 300000, desc: 'Щедро каждый месяц' },
+        },
+        // уход в год: сиделка и пансионат — деньги; самому или партнёру — время (занятость и карьера того, кто ухаживает)
+        cost: { nurse: 600000, home: 360000, self: 0, partner: 0 },
+        selfCare: { emp: 0.7, career: 0.5 },
+        sibling: { chance: 0.3, cost: 0.5, emp: 0.85, career: 0.75 },   // брат или сестра берёт часть ухода
+        careHappy: { nurse: 0, home: -6, self: -4, partner: -2 },
+        ask: { chance: 0.2, amount: 150000 },   // всплеск «Родителям нужны деньги» (бедные и средние, шаги help и care)
+        funeral: 150000, lossHappy: -10,
+        inherit: { poor: 0, middle: 1500000, rich: 5000000 },
+        weddingGift: { poor: 0, middle: 150000, rich: 500000 },
+        downGift: { chance: 0.15, maxAge: 40 },   // «Родители помогут со взносом» (обеспеченные, без квартиры, один раз)
+        sandwich: [45, 55],       // годы «сэндвича» для статистики и урока: возраст игрока включительно
+        // родители партнёра: подарок на свадьбу при x = rand < giftChance — giftBase + giftK · x; эпизод на месте 6 — chance в год
+        inLaws: { chance: 0.04, giftChance: 0.5, giftBase: 100000, giftK: 400000, amount: 100000, refuseHappy: -3, refuseBond: -5 },
       },
     },
   };
@@ -268,6 +306,8 @@
       // здоровье и социалка (временная модель до этапа 3): mortality — множитель смертности, survivor — пенсия по потере
       // кормильца на ребёнка (доля зарплаты партнёра), borrowerInsurance — страховка заёмщика навязана к ипотеке
       health: { mortality: 1.0, survivor: 0.2, borrowerInsurance: false },
+      // нужда родителей (временная модель до этапа 3): во сколько раз помощь, уход и всплески дороже базовых сумм
+      parents: { need: 0.4 },
     },
     commodity: {
       id: 'commodity', name: 'Сырьевая', motif: 'по мотивам России', risk: 2, family: 'full',
@@ -285,6 +325,7 @@
       },
       overrides: { growth: { infMean: 0.06 }, stagnation: { infMean: 0.04 } },
       health: { mortality: 1.6, survivor: 0.1, borrowerInsurance: true },
+      parents: { need: 1.0 },
     },
     chronic: {
       id: 'chronic', name: 'Хроническая инфляция', motif: 'по мотивам Турции и Аргентины', risk: 3, family: 'full',
@@ -302,6 +343,7 @@
       },
       overrides: { growth: { infMean: 0.12, infMin: 0.08, infMax: 0.20 } },
       health: { mortality: 1.3, survivor: 0.08, borrowerInsurance: false },
+      parents: { need: 1.3 },
     },
   };
 
@@ -352,6 +394,7 @@
     heir: {
       id: 'heir', name: 'Наследник', ages: [22, 25],
       salary: 480000, cash: 20000,
+      parents: 'rich',            // в полной семье — обеспеченные родители (достаток не бросается)
       points: ['Квартира 5 млн ₽ без долга', 'Зарплата 40 тыс ₽/мес', '20 тыс ₽ на счёте'],
       lesson: 'Стартовый капитал — огромная фора: не нужно платить ни аренду, ни ипотеку.',
       init(s, g) {
@@ -660,7 +703,8 @@
       lesson: 'Давай в долг только ту сумму, которую не жалко потерять, и считай её скорее подарком. Невозвращённый долг часто стоит дороже денег: он стоит дружбы.',
     },
     {
-      id: 'parents', due: 1, icon: '👵', title: 'Родителям нужна помощь', weight: 2,
+      // только в режиме семьи 'v1': в полной семье родители — модель (события parentsHelp, parentsAsk и др.)
+      id: 'parents', due: 1, icon: '👵', title: 'Родителям нужна помощь', weight: 2, family: 'v1',
       cond: (s) => s.age >= 30,
       init: (s, g) => ({ amount: g.r(150000) }),
       text: (s, g, p) => `Родителям нужна операция или срочный ремонт. Не хватает ${money(p.amount)}.`,
@@ -700,8 +744,9 @@
       cond: (s) => s.employed >= 1 && s.age < 50,
       init: (s, g) => ({ cost: g.r(100000) }),
       text: (s, g, p) => `Тебе предлагают должность в другом городе: зарплата +30%. Переезд обойдётся примерно в ${money(p.cost)}, придётся оставить друзей.`,
-      choices: () => [
-        { label: 'Согласиться', run: (s, g, p) => { g.pay(p.cost); s.salary = Math.round(s.salary * 1.3); g.happy(-4); return 'Новый город, новая должность. Первое время одиноко, зато доход вырос.'; } },
+      // в полной семье переезд увозит от родителей (g.moveAway; в 'v1' ничего не делает, пометки нет)
+      choices: (s, g) => [
+        { label: 'Согласиться', note: g.parentsAlive() ? PARENTS_TEXT.farNote : undefined, run: (s, g, p) => { g.pay(p.cost); s.salary = Math.round(s.salary * 1.3); g.happy(-4); g.moveAway(); return 'Новый город, новая должность. Первое время одиноко, зато доход вырос.'; } },
         { label: 'Остаться', run: () => 'Ты остаёшься рядом с близкими.' },
       ],
       lesson: 'В молодости главный актив — не деньги, а **человеческий капитал**: навыки, опыт, способность зарабатывать. Вложения в карьеру часто дают больше, чем любые инвестиции. Но у каждого решения есть нематериальная цена.',
@@ -768,11 +813,14 @@
       choices: (s, g) => {
         const self = { label: 'Сижу я', note: 'Твой доход: 30% в первый год и 60% ещё два года, твоя карьера на паузе', run: (s, g, p) => { g.addKid(p, 'self'); g.happy(8); return 'Ты берёшь декрет. Три года зарплата меньше, а карьера стоит на месте.'; } };
         const nanny = { label: `Няня (${money(g.r(CONFIG.family.care.nanny.nanny))} в год)`, note: s.partner ? 'Оба работаете полностью, но 3 года платите няне' : 'Ты работаешь полностью, но 3 года платишь няне', run: (s, g, p) => { g.addKid(p, 'nanny'); g.happy(6); return s.partner ? 'С малышом сидит няня. Карьеры не страдают, но три года это заметная строка расходов.' : 'С малышом сидит няня. Работа не страдает, но три года это заметная строка расходов.'; } };
-        if (!s.partner) return [self, nanny];
+        // бабушка и дедушка — пока родители игрока здоровы и живут рядом; последним вариантом
+        const gran = g.grandma() ? [{ label: CONFIG.family.care.grandma.name, note: PARENTS_TEXT.grandmaNote, run: (s, g, p) => { g.addKid(p, 'grandma'); g.happy(8); return PARENTS_TEXT.grandmaResult; } }] : [];
+        if (!s.partner) return [self, nanny, ...gran];
         return [
           { label: 'Сидит партнёр', note: 'Доход партнёра: 30% в первый год и 60% ещё два года, карьера партнёра на паузе', run: (s, g, p) => { g.addKid(p, 'partner'); g.happy(8); return 'Партнёр берёт декрет. Семейный доход на три года ниже, зато ребёнок дома.'; } },
           self, nanny,
           { label: 'Оба на неполный день', note: 'Доход обоих 80% на 3 года, карьера вдвое медленнее', run: (s, g, p) => { g.addKid(p, 'part'); g.happy(8); return 'Вы делите заботу пополам: оба работаете меньше, и оба чаще дома.'; } },
+          ...gran,
         ];
       },
       lesson: 'Ребёнок — главная статья расходов семьи на двадцать с лишним лет. Дороже всего в первые годы обходятся не вещи, а потерянный доход того, кто сидит с малышом, и пауза в карьере. Чем раньше появляется ребёнок, тем больше эти траты отнимают у капитала, который мог бы расти десятилетиями.',
@@ -807,17 +855,20 @@
       // зарплата и крепость будущего брака фиксируются вместе: одна встреча — один и тот же человек
       init: (s, g) => {
         const h = s.household;
-        if (h.suitor) return { salary: h.suitor.salary, bond: h.suitor.bond, again: true };
+        if (h.suitor) return { salary: h.suitor.salary, bond: h.suitor.bond, inLawGift: h.suitor.inLawGift || 0, again: true };
         const salary = g.partnerSalary();
-        return { salary, bond: g.bondStart(), again: false };
+        const bond = g.bondStart();
+        // подарок родителей партнёра на свадьбу (один rand): примерно у половины пар
+        const L = CONFIG.family.parents.inLaws, x = g.rand();
+        return { salary, bond, inLawGift: x < L.giftChance ? g.r(L.giftBase + L.giftK * x) : 0, again: false };
       },
       text: (s, g, p) => (p.again ? 'Вы снова возвращаетесь к разговору, который отложили год назад. ' : 'Ты встречаешь человека, с которым хорошо и легко. ') +
         `Вы всерьёз думаете о свадьбе. Доход будущего партнёра — ${money(p.salary)} в год (${money(p.salary / 12)}/мес). Как поступить?`,
       choices: (s, g) => [
-        { label: `Пышная свадьба (${money(g.r(1000000))})`, run: (s, g, p) => { wedding(s, g, p, 1000000, 10); return 'Праздник на 100 гостей. Будет что вспомнить.'; } },
-        { label: `Скромное торжество (${money(g.r(250000))})`, run: (s, g, p) => { wedding(s, g, p, 250000, 8); return 'Тёплый вечер с самыми близкими.'; } },
-        { label: `Просто расписаться (${money(g.r(30000))})`, run: (s, g, p) => { wedding(s, g, p, 30000, 6); return 'Без шума, зато с хорошим стартом для семейного бюджета.'; } },
-        { label: 'Отложить', note: 'Тот же человек и тот же разговор через год', run: (s, g, p) => { s.household.suitor = { salary: p.salary, bond: p.bond }; return 'Вы решаете не торопиться и вернуться к разговору через год.'; } },
+        { label: `Пышная свадьба (${money(g.r(1000000))})`, run: (s, g, p) => 'Праздник на 100 гостей. Будет что вспомнить.' + wedding(s, g, p, 1000000, 10) },
+        { label: `Скромное торжество (${money(g.r(250000))})`, run: (s, g, p) => 'Тёплый вечер с самыми близкими.' + wedding(s, g, p, 250000, 8) },
+        { label: `Просто расписаться (${money(g.r(30000))})`, run: (s, g, p) => 'Без шума, зато с хорошим стартом для семейного бюджета.' + wedding(s, g, p, 30000, 6) },
+        { label: 'Отложить', note: 'Тот же человек и тот же разговор через год', run: (s, g, p) => { s.household.suitor = { salary: p.salary, bond: p.bond, inLawGift: p.inLawGift || 0 }; return 'Вы решаете не торопиться и вернуться к разговору через год.'; } },
         { label: 'Отказаться', note: 'Встретить кого-то ещё можно и позже', run: (s, g) => { s.household.suitor = null; g.happy(-2); return 'Пути расходятся. Грустно, но так бывает.'; } },
       ],
       lesson: 'Вдвоём жить дешевле, чем поодиночке: общее жильё и быт дают расходы примерно ×1.6, а не ×2. Доход партнёра — тоже часть семейного бюджета, и он не копирует твой. О деньгах нужно договариваться: общие цели, кто за что платит, сколько откладываете. Свадьба в кредит — частый способ начать семейную жизнь с долга.',
@@ -917,6 +968,7 @@
       choices: (s, g) => [
         { label: 'Сижу я', note: 'Твой доход: 30–60% до трёх лет ребёнка, карьера на паузе', run: (s, g, p) => { g.setSitter(p.kids, 'self'); return 'Ты остаёшься дома с малышом. Доход меньше, зато вы вместе.'; } },
         { label: `Няня (${money(g.r(CONFIG.family.care.nanny.nanny))} в год)`, note: 'Ты работаешь полностью, а няне платишь до трёх лет ребёнка', run: (s, g, p) => { g.setSitter(p.kids, 'nanny'); return 'С малышом сидит няня. Доход сохраняется, но это заметная строка расходов.'; } },
+        ...(g.grandma() ? [{ label: CONFIG.family.care.grandma.name, note: PARENTS_TEXT.grandmaNote, run: (s, g, p) => { g.setSitter(p.kids, 'grandma'); return PARENTS_TEXT.grandmaResult; } }] : []),
       ],
       lesson: 'Когда взрослый в семье один, время становится самым дефицитным ресурсом. Ребёнок до трёх лет требует либо твоего времени (и потерянного дохода), либо денег на няню. Подушка и страховка жизни дают возможность выбирать, а не соглашаться на то, что получится.',
     },
@@ -938,15 +990,112 @@
       },
       lesson: 'Тяжёлая болезнь — тот случай, ради которого существуют подушка и страховки. Платное лечение повышает шанс выздороветь, но не гарантирует его: деньги покупают шанс, а не результат. Без подушки лечение уходит в долги, а инвалидность снижает доход навсегда. На этот случай страховка жизни выплачивает годовую зарплату того, кто болел.',
     },
+
+    // ---------- Родители в режиме 'full' (места 5–6) ----------
+    {
+      // место 5: шаг «здоровы → нужна помощь» у бедных и средних родителей; шаг и уровень помощи — при ответе
+      id: 'parentsHelp', due: 2, family: 'full', slot: 5, icon: '👵', title: 'Родителям нужна помощь',
+      text: (s, g) => PARENTS_TEXT.helpText(g.parentSum(CONFIG.family.parents.help.some.amount), g.parentSum(CONFIG.family.parents.help.much.amount)),
+      choices: (s, g) => {
+        const H = CONFIG.family.parents.help;
+        return [
+          { label: `Помогать каждый месяц (${money(g.parentSum(H.some.amount))} в год)`, note: 'Шанс, что понадобится уход, чуть ниже', run: (s, g) => { g.parentsHelp('some'); g.happy(2); return PARENTS_TEXT.helpResult.some; } },
+          { label: `Помогать щедро (${money(g.parentSum(H.much.amount))} в год)`, note: 'В 2,5 раза дороже, а шанс лишь немного лучше', run: (s, g) => { g.parentsHelp('much'); g.happy(3); return PARENTS_TEXT.helpResult.much; } },
+          { label: 'Помогать, когда попросят (как обычно)', note: 'Без регулярной статьи в бюджете', run: (s, g) => { g.parentsHelp('none'); return PARENTS_TEXT.helpResult.none; } },
+        ];
+      },
+      lesson: 'Родители сначала ресурс, потом забота. Регулярная помощь немного продлевает годы, когда родители справляются сами, но деньги покупают шанс, а не здоровье: щедрая помощь стоит намного дороже и почти не лучше обычной. Уровень помощи можно поменять в карточке «Семья».',
+    },
+    {
+      // место 5: шаг «нужна помощь → нужен уход»; sibling — помощь брата или сестры (один rand при выпадении)
+      id: 'parentsCare', due: 2, family: 'full', slot: 5, icon: '🩺', title: 'Родителям нужен уход',
+      init: (s, g) => ({ sibling: g.rand() < CONFIG.family.parents.sibling.chance }),
+      text: (s, g, p) => {
+        const P = CONFIG.family.parents, k = p.sibling ? P.sibling.cost : 1;
+        return PARENTS_TEXT.careText(g.parentSum(P.cost.nurse * k), g.parentSum(P.cost.home * k), p.sibling, !s.parents.near);
+      },
+      choices: (s, g, p) => {
+        const P = CONFIG.family.parents, k = p.sibling ? P.sibling.cost : 1;
+        const far = !s.parents.near;
+        const c = p.sibling ? P.sibling : P.selfCare;
+        const own = (who) => far ? PARENTS_TEXT.farOption : `${who === 'self' ? 'Твоя' : 'Партнёра'} занятость ${Math.round(c.emp * 100)}%, карьера медленнее, стресс для брака`;
+        const list = [
+          { label: `Сиделка (${money(g.parentSum(P.cost.nurse * k))} в год)`, note: 'Дорого, зато работа не страдает', run: (s, g, p) => { g.parentsCare('nurse', p.sibling); return PARENTS_TEXT.careResult.nurse; } },
+          { label: `Пансионат (${money(g.parentSum(P.cost.home * k))} в год)`, note: 'Дешевле сиделки, но на душе тяжело', run: (s, g, p) => { g.parentsCare('home', p.sibling); return PARENTS_TEXT.careResult.home; } },
+          { label: 'Ухаживаю я', note: own('self'), disabled: far, run: (s, g, p) => { g.parentsCare('self', p.sibling); return PARENTS_TEXT.careResult.self; } },
+        ];
+        if (s.partner) list.push({ label: 'Ухаживает партнёр', note: own('partner'), disabled: far, run: (s, g, p) => { g.parentsCare('partner', p.sibling); return PARENTS_TEXT.careResult.partner; } });
+        return list;
+      },
+      lesson: 'Уход за пожилыми родителями — тот же выбор, что с малышом: время или деньги. Сиделка стоит дорого, уход своими силами стоит карьеры, дохода и сил семьи. Обычно это случается в 45–55 лет — как раз когда дети учатся, а копить на свою пенсию уже пора всерьёз.',
+    },
+    {
+      // место 5: всплеск у бедных и средних родителей, пока нужна помощь или уход (как parents v1)
+      id: 'parentsAsk', due: 1, family: 'full', slot: 5, icon: '💊', title: 'Родителям нужны деньги',
+      init: (s, g) => ({ amount: g.parentSum(CONFIG.family.parents.ask.amount) }),
+      text: (s, g, p) => `Родителям нужны деньги: лекарства, обследование или срочный ремонт. Не хватает ${money(p.amount)}.`,
+      choices: () => [
+        { label: 'Помочь полностью', run: (s, g, p) => { g.pay(p.amount); g.parentSpent(p.amount); g.happy(3); return 'Родители очень благодарны.'; } },
+        { label: 'Помочь частично', run: (s, g, p) => { const x = Math.round(p.amount / 2); g.pay(x); g.parentSpent(x); g.happy(1); return 'Остальное родители нашли сами.'; } },
+        { label: 'Не могу сейчас', run: (s, g) => { g.happy(-5); return 'Тяжёлый разговор. Осадок остался.'; } },
+      ],
+      lesson: 'Пожилым родителям помощь нужна не только регулярно, но и внезапно. Подушка безопасности позволяет помочь, не влезая в долги.',
+    },
+    {
+      // место 5: шаг «родителей не стало» (из ухода или сразу); modal — окно даже с одним вариантом
+      id: 'parentsLoss', due: 0, modal: true, family: 'full', slot: 5, icon: '🕯️', title: 'Родителей не стало',
+      init: (s, g) => ({ funeral: g.r(CONFIG.family.parents.funeral), inherit: g.r(CONFIG.family.parents.inherit[s.parents.wealth] || 0) }),
+      text: (s, g, p) => PARENTS_TEXT.lossText(p),
+      choices: () => [
+        { label: 'Понятно', run: (s, g, p) => { g.parentsGone(p); return PARENTS_TEXT.lossResult(p); } },
+      ],
+      lesson: 'Утрату родителей не измерить деньгами. Но у неё есть и финансовая сторона: похороны, а иногда наследство. Наследство от родителей остаётся личным и при разводе не делится. Хорошая привычка — не принимать крупных решений о нём в первые месяцы.',
+    },
+    {
+      // место 6: обеспеченные родители помогают с первым взносом (один раз за партию)
+      id: 'parentsGift', due: 3, once: true, family: 'full', slot: 6, icon: '🔑', title: 'Родители помогут со взносом',
+      cond: (s) => !s.home,
+      init: (s, g) => ({ amount: Math.round(g.homePrice() * CONFIG.minDown / 1000) * 1000 }),
+      text: (s, g, p) => `Родители предлагают помочь с первым взносом за квартиру: ${money(p.amount)} — пятая часть её цены. Это подарок, а не долг, и он останется твоим личным.`,
+      choices: () => [
+        { label: 'Принять помощь', note: 'Деньги на счёт, квартиру можно купить в панели «Деньги»', run: (s, g, p) => { g.gain(p.amount); g.addPersonal(p.amount); s.parents.gift = true; g.happy(3); return `${money(p.amount)} на счёте. Самое время присмотреть квартиру.`; } },
+        { label: 'Отказаться, спасибо', run: (s) => { s.parents.gift = true; return 'Родители не настаивают. Копить на квартиру своими силами — тоже решение.'; } },
+      ],
+      lesson: 'Помощь родителей с первым взносом — огромная фора: она экономит годы накоплений и аренды. Но квартира в ипотеке — всё равно долг на 20 лет, и решать, когда её покупать, лучше по своему бюджету, а не по подарку.',
+    },
+    {
+      // место 6: эпизод с родителями партнёра; kind — 'baby' (помощь с общим малышом, уведомление) или 'ask' (просьба)
+      id: 'inLaws', due: 2, family: 'full', slot: 6, icon: '👫', title: 'Родители партнёра',
+      cond: (s) => !!s.partner,
+      init: (s, g) => ({ kind: g.sharedBaby() ? 'baby' : 'ask', amount: g.r(CONFIG.family.parents.inLaws.amount) }),
+      text: (s, g, p) => p.kind === 'baby'
+        ? `Родители партнёра хотят помочь с малышом и дарят ${money(p.amount)}.`
+        : `Родители партнёра просят о помощи: им не хватает ${money(p.amount)} на ремонт.`,
+      choices: (s, g, p) => p.kind === 'baby' ? [
+        { label: 'Спасибо!', run: (s, g, p) => { g.gain(p.amount); g.happy(2); return `${money(p.amount)} на счёте — помощь от родителей партнёра.`; } },
+      ] : [
+        { label: 'Помочь', run: (s, g, p) => { g.pay(p.amount); g.parentSpent(p.amount); g.happy(2); return 'Родители партнёра очень благодарны.'; } },
+        { label: 'Помочь частично', run: (s, g, p) => { const x = Math.round(p.amount / 2); g.pay(x); g.parentSpent(x); return 'Остальное они нашли сами.'; } },
+        { label: 'Отказать', note: 'Партнёру будет обидно', run: (s, g) => { const L = CONFIG.family.parents.inLaws; g.happy(L.refuseHappy); g.bondHit(L.refuseBond); return 'Неловкий разговор. Вслух никто ничего не говорит, но партнёру обидно.'; } },
+      ],
+      lesson: 'В браке родителей становится вдвое больше, и вместе с поддержкой приходят обязательства. О помощи родителям с обеих сторон лучше договориться заранее: сколько и из какого бюджета.',
+    },
   ];
 
-  // Свадьба в событии «Встреча»: плата, новый брак (зарплата и крепость из параметров), затем «Брачный договор»
+  // Свадьба в событии «Встреча»: плата, новый брак (зарплата и крепость из параметров), подарки родителей, затем «Брачный договор».
+  // Подарок своих родителей — после слепка личной доли и в неё (g.addPersonal), подарок родителей партнёра — общий.
+  // Возвращает текст о подарках (или '').
   function wedding(s, g, p, cost, happy) {
     g.pay(g.r(cost));
     g.wed(p.salary, p.bond);
     s.household.suitor = null;
     g.happy(happy);
+    const own = g.parentsAlive() ? g.r(CONFIG.family.parents.weddingGift[s.parents.wealth] || 0) : 0;
+    if (own > 0) { g.gain(own); g.addPersonal(own); }
+    const theirs = p.inLawGift || 0;
+    if (theirs > 0) g.gain(theirs);
     g.queueNext('prenup');
+    return PARENTS_TEXT.giftText(own, theirs);
   }
   // Итог события «Развод»: r — сводка движка { T, share, loss, loan, lawyer, mode }
   function divorceResult(r) {
@@ -1106,6 +1255,79 @@
     },
   };
 
+  // ---------- Родители (режим 'full') ----------
+  // Тексты бережные, без натурализма и без рода игрока и партнёра; «родителей не стало», без подробностей
+  const PARENTS_TEXT = {
+    rowH: 'Родители',
+    helpH: 'Помощь родителям',
+    // шаг здоровья в карточке и на экране
+    state: { well: 'здоровы', help: 'нужна помощь', care: 'нужен уход' },
+    head: (state) => ({ well: 'родители здоровы', help: 'родителям нужна помощь', care: 'родителям нужен уход' }[state]),
+    careName: { nurse: 'сиделка', home: 'пансионат', self: 'ухаживаешь ты', partner: 'ухаживает партнёр' },
+    sibling: 'брат или сестра помогает',
+    far: 'в другом городе',
+    notes: { parentCare: 'уход за родителями' },
+    farNote: 'Родители останутся в другом городе: ни бабушки для малыша, ни ухода своими силами',
+    farOption: 'Недоступно: родители в другом городе',
+    grandmaNote: 'Бесплатно, оба работаете полностью, пока родители здоровы и рядом',
+    grandmaResult: 'С малышом сидят бабушка и дедушка. Работа не страдает, а у ребёнка любящие люди рядом.',
+    grandmaLog: 'Родителям самим теперь нужна помощь: с малышом дальше сидит няня.',
+    grandmaGoneLog: 'Бабушки и дедушки больше нет рядом: с малышом дальше сидит няня.',
+    grandmaFarLog: 'Родители остались в другом городе: с малышом дальше сидит няня.',
+    richLog: 'Родители постарели, но справляются сами: денег у них хватает.',
+    partnerGoneLog: 'За родителями больше некому ухаживать дома: теперь с ними сиделка.',
+    moveLog: 'Родители остались в другом городе: теперь за ними ухаживает сиделка.',
+    helpText: (some, much) => 'Родители заметно постарели: сил меньше, а пенсии хватает не на всё. Им нужна регулярная помощь. ' +
+      `Помогать каждый месяц — ${money(some)} в год, щедро — ${money(much)} в год. Можно помогать только тогда, когда попросят.`,
+    helpResult: {
+      some: 'Ты помогаешь родителям каждый месяц. Уровень помощи можно поменять в карточке «Семья».',
+      much: 'Ты щедро помогаешь родителям. Уровень помощи можно поменять в карточке «Семья».',
+      none: 'Регулярной помощи нет: ты помогаешь, когда родители попросят. Это можно поменять в карточке «Семья».',
+    },
+    careText(nurse, home, sibling, far) {
+      let t = 'Родителям теперь нужен постоянный уход. ';
+      if (sibling) t += 'Брат или сестра берёт часть ухода на себя, поэтому всё обойдётся вдвое дешевле. ';
+      t += `Сиделка — ${money(nurse)} в год, пансионат — ${money(home)} в год: дешевле, но на душе тяжело. `;
+      t += far ? 'Родители живут в другом городе, поэтому ухаживать своими силами не получится.'
+        : 'Можно ухаживать своими силами: денег не нужно, но работать получится меньше, а карьера замедлится.';
+      return t;
+    },
+    careResult: {
+      nurse: 'К родителям приходит сиделка. Это заметная строка расходов, зато работа не страдает.',
+      home: 'Родители переезжают в пансионат. Там о них заботятся, но навещать их тяжело.',
+      self: 'Ты ухаживаешь за родителями своими силами. Работать получается меньше, но родители рядом.',
+      partner: 'Партнёр берёт уход за родителями на себя. Доход семьи ниже, и это непросто для брака.',
+    },
+    // p — параметры события { funeral, inherit } в текущих ценах
+    lossText(p) {
+      let t = 'Родителей не стало. Это тяжёлая утрата, и сейчас важнее всего близкие рядом. ';
+      t += `Похороны — ${money(p.funeral)}.`;
+      t += p.inherit > 0 ? ` Родители оставили наследство — ${money(p.inherit)}. Оно остаётся твоим личным.` : ' Наследства нет.';
+      return t;
+    },
+    lossResult: (p) => (p.inherit > 0 ? `Похороны оплачены, наследство ${money(p.inherit)} на счёте.` : 'Похороны оплачены.'),
+    // подарки на свадьбу (текущие цены): own — своих родителей, theirs — родителей партнёра
+    giftText(own, theirs) {
+      const parts = [];
+      if (own > 0) parts.push(`твои родители — ${money(own)} (это твоё личное)`);
+      if (theirs > 0) parts.push(`родители партнёра — ${money(theirs)}`);
+      return parts.length ? ` Подарки на свадьбу: ${parts.join(', ')}.` : '';
+    },
+    // урок итогов (в ценах старта): spent — на родителей за партию, lost — доход, потерянный в уходе своими силами,
+    // sandParents / sandKids — на родителей и на детей в 45–55 лет, inherit — наследство, care — был ли уход
+    lesson(f) {
+      const parts = [];
+      const what = f.care ? 'помощь, уход, внезапные траты и похороны' : f.peak === 'well' ? 'похороны' : 'помощь, внезапные траты и похороны';
+      if (f.spent > 0) parts.push(`На родителей за партию ушло ${money(f.spent)} в ценах старта (${what})`);
+      if (f.lost > 0) parts.push(`ещё ${money(f.lost)} дохода семья недополучила, пока ухаживала за родителями своими силами`);
+      if (f.sandParents > 0 || f.sandKids > 0) parts.push(`в 45–55 лет на родителей ушло ${money(f.sandParents)}, а на детей — ${money(f.sandKids)}`);
+      if (f.inherit > 0) parts.push(`наследство от родителей — ${money(f.inherit)}`);
+      let t = parts.join('; ');
+      t = t ? t[0].toUpperCase() + t.slice(1) + '. ' : '';
+      return t + 'Поколение-сэндвич платит сразу за детей и за родителей — как раз в годы, когда пора копить на свою пенсию. Подушка и сбережения, начатые рано, делают эти годы спокойнее.';
+    },
+  };
+
   // ---------- Словарь ----------
   const GLOSSARY = [
     { id: 'inflation', term: 'Инфляция', text: 'Рост цен. Если инфляция 6%, через год на те же деньги можно купить на 6% меньше. Деньги «под матрасом» каждый год теряют ценность.' },
@@ -1133,5 +1355,5 @@
     { id: 'happiness', term: 'Счастье (в игре)', text: 'Растёт от комфорта, семьи, своего жилья и спокойствия за деньги. Падает от долгов и стресса. Цель игры — не только капитал, но и хорошая жизнь.' },
   ];
 
-  root.GameData = { CONFIG, LIFESTYLES, EVENTS, MONTHS, TIMELINE_TEXT, SCAM_SECONDS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, FAMILY_TEXT, HOUSEHOLD_TEXT, MARRIAGE_TEXT, HEALTH_TEXT, fmt };
+  root.GameData = { CONFIG, LIFESTYLES, EVENTS, MONTHS, TIMELINE_TEXT, SCAM_SECONDS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, FAMILY_TEXT, HOUSEHOLD_TEXT, MARRIAGE_TEXT, HEALTH_TEXT, PARENTS_TEXT, fmt };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

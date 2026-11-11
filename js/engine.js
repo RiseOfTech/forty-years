@@ -46,6 +46,8 @@
   // Режим семьи страны: 'full' — домохозяйство, 'v1' — свадьба и дети как в первой версии
   const familyFull = (s) => countryOf(s).family === 'full';
   const F = C.family;
+  const FP = F.parents;
+  const SAND = FP.sandwich;
 
   // opts: { country, start, difficulty }; неизвестное или недоступное — значение по умолчанию
   function newGame(seed, opts) {
@@ -55,7 +57,7 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 8, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 9, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
@@ -79,10 +81,13 @@
       // divorces — для итогов, split — план опеки года развода
       s.household = { kidSpend: 'good', kidPlans: 'notNow', flows: [], suitor: null,
         marriages: 0, exes: [], heavyUntil: 0, divorces: [], split: null };
-      Object.assign(s.stats, { kidSpent: 0, kidSpentEarly: 0, kidEarlyIndex: 0, kidLostIncome: 0, alimonyPaid: 0, alimonyGot: 0 });
+      Object.assign(s.stats, { kidSpent: 0, kidSpentEarly: 0, kidEarlyIndex: 0, kidLostIncome: 0, alimonyPaid: 0, alimonyGot: 0,
+        // родители (в ценах старта): траты, доход, потерянный в уходе, траты и доход семьи в 45–55 лет, возраст начала ухода
+        parentSpent: 0, parentLost: 0, sandParents: 0, sandKids: 0, sandIncome: 0, careAge: null });
       // здоровье семьи: страховка жизни, инвалидность игрока, история болезней и утрат (в ценах старта), год последнего диагноза
       s.health = { life: false, disabled: false, ill: [], losses: [], illYear: 0 };
     } else { s.household = null; s.health = null; }
+    s.parents = null;
     // первый режим — только в стране с режимами: в «Обычной» RNG тратится ровно как в v1
     if (!K.classic) {
       const id = pickWeighted(s, K.start);
@@ -90,6 +95,13 @@
     }
     // стартовый пакет сценария; у «Выпускника» крючков нет, и RNG тратится как в v1
     if (start.init) start.init(s, api(s));
+    // родители — только в полной семье, после стартового пакета (бросок возраста «Наследника» остаётся первым):
+    // разница возраста одним rand, достаток одним rand (у сценария с достатком — без броска)
+    if (K.family === 'full') {
+      const gap = FP.gap[0] + Math.floor(FP.gap[1] * rand(s));
+      const wealth = start.parents || pickWeighted(s, FP.wealth);
+      s.parents = { gap, wealth, state: 'well', peak: 'well', near: true, help: 'none', care: null, sibling: false, gift: false, goneAge: null, inherit: 0 };
+    }
     s.startAge = s.age;
     log(s, start.intro(s), 'info');
     s.history.push(snapshot(s));
@@ -133,8 +145,10 @@
   // ---------- Семья (режим 'full') ----------
   // Уход за иждивенцами: занятость и множитель карьеры каждого взрослого, расход на оплачиваемый уход (в ценах старта).
   // Для взрослого берётся самое сильное снижение по всем иждивенцам, без перемножения.
+  // Иждивенцы — дети до careYears и родители, которым нужен уход своими силами (у того, кто ухаживает, — пометка parents).
+  // opts.kids — только дети (доход, потерянный в декрете, и пометка декрета).
   const NO_CARE = { self: { emp: 1, career: 1 }, partner: { emp: 1, career: 1 }, nanny: 0 };
-  function care(s) {
+  function care(s, opts) {
     if (!familyFull(s)) return NO_CARE;
     const r = { self: { emp: 1, career: 1 }, partner: { emp: 1, career: 1 }, nanny: 0 };
     s.kids.forEach((k) => {
@@ -150,7 +164,46 @@
       });
       if (c.nanny) r.nanny += c.nanny;
     });
+    const who = !(opts && opts.kids) ? parentCarer(s) : null;
+    if (who) {
+      const c = s.parents.sibling ? FP.sibling : FP.selfCare;
+      r[who].emp = Math.min(r[who].emp, c.emp);
+      r[who].career = Math.min(r[who].career, c.career);
+      r[who].parents = true;
+    }
     return r;
+  }
+  // Кто ухаживает за родителями своими силами: 'self' | 'partner' | null (уход партнёра — только при партнёре)
+  function parentCarer(s) {
+    const P = s.parents;
+    if (!P || P.state !== 'care') return null;
+    if (P.care === 'self') return 'self';
+    if (P.care === 'partner' && s.partner) return 'partner';
+    return null;
+  }
+  // Нужда родителей: по достатку × страны
+  const parentNeed = (s) => FP.need[s.parents.wealth] * ((countryOf(s).parents || {}).need || 1);
+  // Статья «Родители» за год в ценах старта: помощь в шаге help, сиделка или пансионат в шаге care (брат или сестра — дешевле)
+  function parentCost(s) {
+    const P = s.parents;
+    if (!P) return 0;
+    if (P.state === 'help') return (FP.help[P.help] || FP.help.none).amount * parentNeed(s);
+    if (P.state === 'care') return (FP.cost[P.care] || 0) * parentNeed(s) * (P.sibling ? FP.sibling.cost : 1);
+    return 0;
+  }
+  // Возраст родителей и шансы года: step — следующий шаг, sudden — сразу к утрате (из well и help)
+  const parentAge = (s) => s.age + s.parents.gap;
+  function parentChances(s) {
+    const P = s.parents;
+    if (!P || P.state === 'gone') return { step: 0, sudden: 0 };
+    const A = parentAge(s);
+    const hm = P.state === 'help' ? (FP.helpMult[P.help] || 1) : 1;
+    let step = 0, sudden = 0;
+    if (P.state === 'well' || P.state === 'help') sudden = (FP.sudden.base + FP.sudden.k * Math.max(0, A - FP.sudden.pivot)) * hm;
+    if (P.state === 'well') step = Math.max(FP.wellStep.floor, FP.wellStep.k * (A - FP.wellStep.pivot));
+    else if (P.state === 'help') step = Math.max(FP.helpStep.floor, FP.helpStep.k * (A - FP.helpStep.pivot)) * hm;
+    else step = clamp(FP.careStep.base + FP.careStep.k * (A - FP.careStep.pivot), FP.careStep.min, FP.careStep.max) * (FP.careMult[P.care] || 1);
+    return { step, sudden };
   }
   const spendOf = (s) => F.spend[s.household.kidSpend] || F.spend.good;
   const stageOf = (age) => F.stages.find((st) => age >= st.from && age <= st.to) || null;
@@ -221,9 +274,11 @@
     // полная семья: страховка жизни (если включена) и страховка заёмщика; в «Обычной» ключей и слагаемых нет
     const life = full && s.health.life ? lifePremium(s) : 0;
     const borrower = full ? H.borrower * insuredDebt(s) : 0;
-    if (full) expenses += life + borrower;
+    // статья «Родители»: помощь или сиделка либо пансионат (см. parentCost)
+    const parents = full ? parentCost(s) * PI : 0;
+    if (full) expenses += life + borrower + parents;
     const r = { salary, partner, extra: s.extraIncome, income, living, kids, housing, car, insurance, loans, mortgage, expenses };
-    if (full) Object.assign(r, { flowsIn, flowsOut, nanny: cr.nanny * PI, life, borrower });
+    if (full) Object.assign(r, { flowsIn, flowsOut, nanny: cr.nanny * PI, life, borrower, parents });
     Object.keys(r).forEach((k) => (r[k] = round(r[k])));
     r.balance = r.income - r.expenses - r.loans;
     if (full) {
@@ -384,6 +439,8 @@
     if (s.kids.some((k) => k.marriage === s.partner.marriage && kidAge(s, k) >= 0 && kidAge(s, k) < M.babyAge)) x += W.baby;
     if (s.happiness < M.unhappyBelow) x += W.unhappy;
     if (s.health && s.health.illYear === s.year) x += W.illness;
+    // уход за родителями своими силами — игрока или партнёра (сиделка и пансионат — не стресс)
+    if (parentCarer(s)) x += W.parents;
     return x;
   }
   // План опеки при разводе: общие дети младше custodyAge; сидел игрок — с игроком, партнёр — с партнёром,
@@ -448,6 +505,7 @@
     if (s.home) delete s.home.personal;
     (h.split || []).forEach((x) => { s.kids[x.kid].livesWith = x.to; });
     h.split = null;
+    carerGone(s);
     s.partner = null;
     h.suitor = null;
     alimonyFlows(s, s.year);
@@ -595,13 +653,15 @@
     h.heavyUntil = s.year + M.heavyYears;
     hl.losses.push({ age: s.age, cause, payout: q.payout / PI, mortgage: q.borrower / PI, partnerSalary: P.salary / PI });
     if (s.home) delete s.home.personal;
+    carerGone(s);
     s.partner = null;
     h.suitor = null;
-    // разговор о ребёнке «с партнёром» в этом году больше не придёт
-    if (s.pending.includes('kidTalk')) {
-      s.pending = s.pending.filter((id) => id !== 'kidTalk');
-      delete s.params.kidTalk; delete s.when.kidTalk;
-    }
+    // разговор о ребёнке «с партнёром» и эпизод с родителями партнёра в этом году больше не придут
+    ['kidTalk', 'inLaws'].forEach((id) => {
+      if (!s.pending.includes(id)) return;
+      s.pending = s.pending.filter((x) => x !== id);
+      delete s.params[id]; delete s.when[id];
+    });
     if (babies.length) api(s).queueNext('soloCare', { kids: babies });
     return Object.assign({}, q, { repaid });
   }
@@ -643,6 +703,24 @@
       lossQuote: () => lossQuote(s),
       widow: (cause, repay) => widow(s, cause, repay),
       setSitter: (kids, sitter) => kids.forEach((i) => { s.kids[i].sitter = sitter; }),
+      // родители полной семьи
+      parentNeed: () => (s.parents ? parentNeed(s) : 1),
+      // годовая сумма в текущих ценах: base (в ценах старта) × нужда родителей
+      parentSum: (base) => round(base * (s.parents ? parentNeed(s) : 1) * s.priceIndex / 1000) * 1000,
+      parentsHelp: (level) => parentsHelp(s, level),
+      parentsCare: (kind, sibling) => parentsCare(s, kind, sibling),
+      parentsGone: (p) => parentsGone(s, p),
+      // фактически списанное на родителей (всплеск, родители партнёра) — в статистику, в ценах старта
+      parentSpent: (x) => { if (s.stats.parentSpent != null) s.stats.parentSpent += x / s.priceIndex; },
+      moveAway: () => moveAway(s),
+      // бабушка и дедушка могут сидеть с малышом: родители здоровы и живут рядом
+      grandma: () => !!(familyFull(s) && s.parents && s.parents.state === 'well' && s.parents.near),
+      // родители живы (для подарков и пометки переезда)
+      parentsAlive: () => !!(familyFull(s) && s.parents && s.parents.state !== 'gone'),
+      // общий малыш младше careYears живёт с игроком (родители партнёра помогают с ним)
+      sharedBaby: () => !!(s.partner && s.kids.some((k) => k.marriage === s.partner.marriage && k.livesWith !== 'other' &&
+        kidAge(s, k) >= 0 && kidAge(s, k) < F.careYears)),
+      bondHit: (d) => { if (s.partner && s.partner.bond != null) { s.partner.bond = clamp(s.partner.bond + d, 0, 100); } },
       // поставить событие следующим в очереди года (сразу после решаемого); параметры фиксируются сейчас,
       // месяц — месяц, в который решено событие (карточку «до срока» могли решить позже её месяца)
       queueNext: (id, params) => {
@@ -825,13 +903,18 @@
   // Место 6: одна развилка, иначе одна возможность. Порядок вызовов RNG фиксирован: развод, жребий опеки по детям; иначе смерть,
   // болезнь игрока, болезнь партнёра, рождение, затем возможность (только если развилок нет). «Кто сидит с малышом» и «Утрата»
   // от болезни ставятся при решении (queueNext). pre — параметры событий, решённые при броске.
+  // Родители бросаются первыми (шаг здоровья, затем всплеск), чтобы их броски не зависели от тяжёлых ударов,
+  // а в очередь встают после тяжёлых ударов и до рождения. Место 6: встреча | kidTalk | parentsGift | inLaws — первая выпавшая.
   function familySlots(s, pre) {
+    const par = parentRoll(s);
+    const pushParents = () => { par.forEach((id) => s.pending.push(id)); };
     const pd = divorceChance(s);
     if (pd > 0 && rand(s) < pd) {
       // в год развода рождения и возможностей нет, развилки — как обычно (кроме детей, уходящих к партнёру)
       s.household.split = custodyPlan(s);
       s.pending.push('divorce');
       if (s.household.split.some((x) => x.to === 'other')) s.pending.push('custody');
+      pushParents();
       const fork = familyFork(s);
       if (fork) s.pending.push(fork.id);
       return;
@@ -840,21 +923,109 @@
       // в год утраты рождения и возможностей нет, развилки — как обычно
       s.pending.push('loss');
       pre.loss = { cause: 'sudden' };
+      pushParents();
       const fork = familyFork(s);
       if (fork) s.pending.push(fork.id);
       return;
     }
     if (rand(s) < illChance(s)) { s.pending.push('diagnosis'); pre.diagnosis = { who: 'self' }; }
     else if (s.partner && rand(s) < illChance(s)) { s.pending.push('diagnosis'); pre.diagnosis = { who: 'partner' }; }
+    pushParents();
     const pb = birthChance(s);
     if (pb > 0 && rand(s) < pb) s.pending.push('birth');
     const fork = familyFork(s);
     if (fork) { s.pending.push(fork.id); return; }
+    const n0 = s.pending.length;
     if (!s.partner) {
       if (s.household.suitor || rand(s) < meetChance(s)) s.pending.push('meet');
     } else if (s.household.kidPlans === 'notNow' && s.age <= F.kidTalkMaxAge) {
       if (rand(s) < F.kidTalkChance) s.pending.push('kidTalk');
     }
+    if (s.pending.length > n0) return;
+    // возможности родителей: rand — только если условие выполнено
+    if (giftReady(s)) { if (rand(s) < FP.downGift.chance) s.pending.push('parentsGift'); }
+    if (s.pending.length === n0 && s.partner && rand(s) < FP.inLaws.chance) s.pending.push('inLaws');
+  }
+  // Броски родителей года: один rand шага; всплеск (бедные и средние, шаги help и care) — второй rand, если шаг не к утрате.
+  // Возвращает id событий места 5 по порядку. У обеспеченных шаг well → help — без события: запись в журнал.
+  function parentRoll(s) {
+    const P = s.parents;
+    if (!P || P.state === 'gone') return [];
+    const out = [];
+    const { step, sudden } = parentChances(s);
+    const x = rand(s);
+    let par = null;
+    if (x < sudden) par = 'parentsLoss';
+    else if (x < sudden + step) par = P.state === 'well' ? 'parentsHelp' : P.state === 'help' ? 'parentsCare' : 'parentsLoss';
+    if ((P.state === 'help' || P.state === 'care') && P.wealth !== 'rich' && par !== 'parentsLoss' && rand(s) < FP.ask.chance) out.push('parentsAsk');
+    if (par === 'parentsHelp' && P.wealth === 'rich') {
+      setParentState(s, 'help');
+      log(s, D.PARENTS_TEXT.richLog, 'info');
+      par = null;
+    }
+    if (par) out.unshift(par);
+    return out;
+  }
+  // «Родители помогут со взносом»: обеспеченные родители живы, помощи ещё не было, квартиры нет, игроку не больше maxAge
+  const giftReady = (s) => !!(s.parents && s.parents.wealth === 'rich' && s.parents.state !== 'gone' && !s.parents.gift &&
+    !s.home && s.age <= FP.downGift.maxAge);
+  // Новый шаг здоровья родителей: шаг, пик для итогов; родители перестали быть здоровыми — малыш от бабушки к няне
+  function setParentState(s, state) {
+    const P = s.parents;
+    const wasWell = P.state === 'well';
+    P.state = state;
+    if (state === 'help' || state === 'care') P.peak = state === 'care' || P.peak === 'care' ? 'care' : 'help';
+    if (wasWell) leaveWell(s);
+  }
+  // Малыш до careYears, с которым сидели бабушка и дедушка, переходит к няне; text — запись в журнал (по причине)
+  function leaveWell(s, text) {
+    let n = 0;
+    s.kids.forEach((k) => {
+      const age = kidAge(s, k);
+      if (k.sitter === 'grandma' && age >= 0 && age < F.careYears) { k.sitter = 'nanny'; n++; }
+    });
+    if (n) log(s, text || D.PARENTS_TEXT.grandmaLog, 'warn');
+  }
+  // Уход партнёра переходит к сиделке (развод или утрата партнёра)
+  function carerGone(s) {
+    const P = s.parents;
+    if (P && P.state === 'care' && P.care === 'partner') { P.care = 'nurse'; log(s, D.PARENTS_TEXT.partnerGoneLog, 'warn'); }
+  }
+  // Ответ на «Родителям нужна помощь»: шаг help и первый уровень помощи
+  function parentsHelp(s, level) {
+    setParentState(s, 'help');
+    s.parents.help = has(FP.help, level) ? level : 'none';
+  }
+  // Ответ на «Родителям нужен уход»: шаг care, вид ухода, помощь брата или сестры, счастье, возраст начала ухода
+  function parentsCare(s, kind, sibling) {
+    const P = s.parents;
+    setParentState(s, 'care');
+    P.care = kind;
+    P.sibling = !!sibling;
+    s.happiness = clamp(s.happiness + (FP.careHappy[kind] || 0), 0, 100);
+    if (s.stats.careAge == null) s.stats.careAge = s.age;
+  }
+  // Ответ на «Родителей не стало»: наследство (на счёт и в личную долю), похороны по обычному правилу, счастье, итоги
+  function parentsGone(s, p) {
+    const P = s.parents;
+    if (p.inherit > 0) { s.cash += p.inherit; addPersonal(s, p.inherit); }
+    pay(s, p.funeral);
+    s.stats.parentSpent += p.funeral / s.priceIndex;
+    s.happiness = clamp(s.happiness + FP.lossHappy, 0, 100);
+    if (P.state === 'well') leaveWell(s, D.PARENTS_TEXT.grandmaGoneLog);
+    P.state = 'gone';
+    P.care = null;
+    P.goneAge = s.age;
+    P.inherit = p.inherit / s.priceIndex;
+  }
+  // Переезд ради повышения: родители дальше живут далеко, уход своими силами переходит к сиделке
+  function moveAway(s) {
+    const P = s.parents;
+    if (!familyFull(s) || !P || P.state === 'gone') return;
+    P.near = false;
+    // далеко бабушка и дедушка с малышом не сидят
+    leaveWell(s, D.PARENTS_TEXT.grandmaFarLog);
+    if (P.state === 'care' && (P.care === 'self' || P.care === 'partner')) { P.care = 'nurse'; log(s, D.PARENTS_TEXT.moveLog, 'warn'); }
   }
 
   function startYear(s) {
@@ -1108,6 +1279,14 @@
       s.household.kidPlans = plan;
       return ok(`Планы на детей: ${F.plans[plan].name.toLowerCase()}`);
     },
+    // помощь родителям: none / some / much — действует на бюджет текущего года (пока родителям нужна помощь)
+    // и на шансы шагов со следующего броска
+    parentHelp(s, level) {
+      if (!familyFull(s) || !s.parents) return fail(F.fullOnly);
+      if (!has(FP.help, level)) return fail('Нет такого уровня');
+      s.parents.help = level;
+      return ok(`Помощь родителям: ${FP.help[level].name.toLowerCase()}`);
+    },
     // страховка жизни семьи: переключатель, действует на бюджет текущего года
     lifeInsurance(s) {
       if (!familyFull(s)) return fail(F.fullOnly);
@@ -1157,8 +1336,12 @@
     const full = familyFull(s);
     const cr = full ? care(s) : NO_CARE;
     const PI0 = s.priceIndex;
-    // доход, недополученный в декрете (по состоянию на момент расчёта бюджета)
-    const lost = full ? s.salary * s.employed * (1 - cr.self.emp) + (s.partner ? s.partner.salary * s.partner.employed * (1 - cr.partner.emp) : 0) : 0;
+    // доход, недополученный в декрете (только дети) и в уходе за родителями (разница полного и детского care),
+    // по состоянию на момент расчёта бюджета
+    const lostBy = (c) => s.salary * s.employed * (1 - c.self.emp) + (s.partner ? s.partner.salary * s.partner.employed * (1 - c.partner.emp) : 0);
+    const lostAll = full ? lostBy(cr) : 0;
+    const lost = full ? lostBy(care(s, { kids: true })) : 0;
+    const lostParents = Math.max(0, lostAll - lost);
     const nw0 = netWorth(s) / s.priceIndex;
     const rep = { age: s.age, year: s.year, budget: b, macro: Object.assign({}, m), notes: [] };
 
@@ -1247,7 +1430,7 @@
     rep.happiness = s.happiness; rep.happinessChange = s.happiness - h0;
 
     // семья: шансы детей, статистика расходов и декрета, исходы в 22 года (только в полной семье)
-    if (full) familyYear(s, b, m, PI0, lost, rep);
+    if (full) familyYear(s, b, m, PI0, lost, rep, lostParents);
 
     // итоги
     rep.netWorthReal = netWorth(s) / s.priceIndex;
@@ -1274,7 +1457,7 @@
   }
 
   // Шаг 9 года в полной семье. b — бюджет года, PI0 — индекс цен, по которому он посчитан.
-  function familyYear(s, b, m, PI0, lost, rep) {
+  function familyYear(s, b, m, PI0, lost, rep, lostParents) {
     const h = s.household, st = s.stats, P = s.partner;
     // заработано в браке (для брачного договора), в ценах старта
     if (P && P.earned) { P.earned.self += b.salary / PI0; P.earned.partner += b.partner / PI0; }
@@ -1316,6 +1499,14 @@
     if (early) st.kidSpentEarly += spent / PI0;
     st.kidEarlyIndex = st.kidEarlyIndex * (1 + m.stockShock) * (1 + m.stockReturn) + (early ? spent : 0);
     st.kidLostIncome += lost / PI0;
+    // родители: статья года и доход, потерянный в уходе; в 45–55 лет — траты на детей и родителей и доход семьи («сэндвич»)
+    st.parentSpent += (b.parents || 0) / PI0;
+    st.parentLost += (lostParents || 0) / PI0;
+    if (s.age >= SAND[0] && s.age <= SAND[1]) {
+      st.sandParents += (b.parents || 0) / PI0;
+      st.sandKids += spent / PI0;
+      st.sandIncome += b.income / PI0;
+    }
     // исход детства в outcomeAge
     s.kids.forEach((k, i) => {
       if (kidAge(s, k) !== F.outcomeAge || k.outcome) return;
@@ -1397,6 +1588,14 @@
       marriage.losses = hl.losses.map((x) => Object.assign({}, x));
       if (hl.ill.length || hl.losses.length) lessons.push(D.HEALTH_TEXT.lesson(hl.ill, hl.losses));
     }
+    // урок о родителях — если родителям нужна была помощь или уход либо пришло наследство
+    let parents = null;
+    if (familyFull(s) && s.parents) {
+      const P = s.parents, st = s.stats;
+      parents = { wealth: P.wealth, peak: P.peak, spent: st.parentSpent, lost: st.parentLost, sandParents: st.sandParents, sandKids: st.sandKids,
+        sandIncome: st.sandIncome, inherit: P.inherit, goneAge: P.goneAge, careAge: st.careAge };
+      if (P.peak !== 'well' || P.inherit > 0) lessons.push(D.PARENTS_TEXT.lesson(Object.assign({ care: st.careAge != null }, parents)));
+    }
     if (s.stats.interestPaid > 0) lessons.push(`Банкам уплачено процентов на ${money(s.stats.interestPaid)}, а получено с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
     if (s.stats.cardYears > 0) {
       // в «Обычной» — текст v1; в стране с режимами — средняя фактическая ставка за годы с долгом
@@ -1417,6 +1616,7 @@
       startCardFreeAge: s.stats.startCardFreeAge != null ? s.stats.startCardFreeAge : null,
       ...(kidSums ? { kids, kidSpent: kidSums.spent, kidSpentEarly: kidSums.early, kidEarlyIndex: kidSums.earlyIndex, kidLostIncome: kidSums.lost } : {}),
       ...(marriage || {}),
+      ...(parents ? { parents } : {}),
       score: round(Math.max(0, nwReal) / 10000 + avgHappy * 10),
     };
   }
@@ -1479,10 +1679,30 @@
   // ---------- Карточка «Семья» ----------
   // Готовые данные для интерфейса (режим 'full'); в 'v1' — null. Суммы в текущих ценах, за год.
   // Пометка взрослого: из care — '' (полная занятость), «в декрете», «неполный день»; иначе «инвалидность» (декрет важнее)
-  const careNote = (c, disabled) => (c.emp >= 1 ? (disabled ? D.HEALTH_TEXT.notes.disabled : '')
-    : c.emp <= 0.6 ? D.HOUSEHOLD_TEXT.notes.leave : D.HOUSEHOLD_TEXT.notes.partTime);
-  const selfNote = (s, cr) => careNote(cr.self, s.health.disabled);
-  const partnerNote = (s, cr) => careNote(cr.partner, !!s.partner.disabled);
+  // Декрет (по детскому care) важнее ухода за родителями, уход важнее инвалидности
+  const careNote = (c, kid, disabled) => (kid.emp < 1 ? (kid.emp <= 0.6 ? D.HOUSEHOLD_TEXT.notes.leave : D.HOUSEHOLD_TEXT.notes.partTime)
+    : c.parents ? D.PARENTS_TEXT.notes.parentCare : disabled ? D.HEALTH_TEXT.notes.disabled : '');
+  const selfNote = (s, cr) => careNote(cr.self, care(s, { kids: true }).self, s.health.disabled);
+  const partnerNote = (s, cr) => careNote(cr.partner, care(s, { kids: true }).partner, !!s.partner.disabled);
+  // Родители в карточке и на экране: шаг, текст, уход, переключатель помощи (только в шаге help); после утраты — null
+  const helpToggle = (s) => Object.keys(FP.help).map((id) => ({ id, name: FP.help[id].name, desc: FP.help[id].desc, active: s.parents.help === id }));
+  function parentsView(s) {
+    const P = s.parents;
+    if (!P || P.state === 'gone') return null;
+    const T = D.PARENTS_TEXT;
+    let text = T.state[P.state];
+    if (P.state === 'care' && P.care) text += ', ' + T.careName[P.care];
+    return { state: P.state, text, care: P.state === 'care' ? P.care : null, sibling: P.state === 'care' && P.sibling,
+      far: !P.near, help: P.state === 'help' ? helpToggle(s) : null };
+  }
+  // Пометка статьи «Родители»: уровень помощи или вид ухода, помощь брата или сестры
+  function parentsNote(s) {
+    const P = s.parents, T = D.PARENTS_TEXT;
+    if (!P) return '';
+    if (P.state === 'help') return FP.help[P.help].name.toLowerCase();
+    if (P.state === 'care') return T.careName[P.care] + (P.sibling ? ', ' + T.sibling : '');
+    return '';
+  }
   // Переключатели «Траты на детей» и «Планы на детей» (общие для карточки и экрана)
   const spendToggle = (s) => Object.keys(F.spend).map((id) => ({ id, name: F.spend[id].name, desc: F.spend[id].desc, active: s.household.kidSpend === id }));
   const plansToggle = (s) => Object.keys(F.plans).map((id) => ({ id, name: F.plans[id].name, active: s.household.kidPlans === id }));
@@ -1510,6 +1730,9 @@
       nanny: b.nanny,
       flows: b.flowList,
       kidsTotal: b.kids,
+      // родители: шаг, текст, уход, переключатель помощи; статья «Родители» за год
+      parents: parentsView(s),
+      parentsCost: b.parents,
     };
   }
 
@@ -1540,6 +1763,7 @@
       mk('living', L.living, D.LIFESTYLES[s.lifestyle].name, b.living),
       mk('housing', L.housing, housingNote, b.housing + b.mortgage + b.borrower),
       kids,
+      mk('parents', D.PARENTS_TEXT.rowH, parentsNote(s), b.parents),
       ...flows.filter((f) => f.dir < 0).map((f) => mk('flow', f.label, '', f.amount)),
       mk('car', L.car, '', b.car),
       mk('insurance', L.insurance, '', b.insurance),
@@ -1551,12 +1775,14 @@
     const who = (s.partner ? T.couple : T.alone) + (kidsHere ? ' · ' + T.kidsCount(kidsHere) : '');
     const spendYear = b.expenses + b.loans;
     return {
-      head: { who, mood: moodText(s), apart: apartKids(s), age: s.age },
+      head: { who, mood: moodText(s), apart: apartKids(s), age: s.age,
+        parents: s.parents && s.parents.state !== 'gone' ? D.PARENTS_TEXT.head(s.parents.state) : null },
       income: { rows: income, year: b.income, month: round(b.income / 12) },
       spend: { rows: spend, year: spendYear, month: round(spendYear / 12), share: share(spendYear) },
       left: { year: b.balance, month: round(b.balance / 12) },
       spendToggle: spendToggle(s),
       plansToggle: plansToggle(s),
+      parents: parentsView(s),
     };
   }
 
@@ -1569,6 +1795,8 @@
     divorceChance, divorceQuote, happinessTarget: (s) => happinessTarget(s, budget(s)),
     // здоровье: шансы года, доли исходов лечения, последствия утраты, взнос страховки жизни
     illChance, accidentChance, treatOdds, lossQuote, lifePremium,
+    // родители: шансы шагов года, возраст родителей
+    parentChances, parentAge: (s) => (s.parents ? parentAge(s) : null),
     CONFIG: C,
   };
   root.Engine = Engine;
