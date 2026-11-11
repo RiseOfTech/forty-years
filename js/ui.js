@@ -3,9 +3,9 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v7';
+  const SAVE_KEY = 'forty-years-save-v8';
   // Состояние интерфейса ленты рядом с сохранением: открытое окно события и уведомления года (для журнала)
-  const UI_KEY = 'forty-years-ui-v7';
+  const UI_KEY = 'forty-years-ui-v8';
   const T = D.TIMELINE_TEXT, MONTHS = D.MONTHS;
 
   let S = null;
@@ -35,7 +35,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 7 ? s : null;
+      return s && s.version === 8 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -216,6 +216,7 @@
           ${row('🏠 Жильё', S.home ? 'своя квартира' : 'аренда')}
           ${S.car ? row('🚗 Машина', 'есть') : ''}
           ${row(`🩺 ДМС ${q('insurance')}`, S.insurance ? 'есть' : 'нет')}
+          ${hv ? row(`🛡️ ${D.HEALTH_TEXT.lifeH} ${q('lifeInsurance')}`, hv.life.on ? 'есть' : 'нет') : ''}
         </div>
       </div>`;
   }
@@ -297,6 +298,8 @@
           ${(b.flowList || []).map((f) => line(esc(f.label), f.amount, f.dir > 0 ? '+' : '−')).join('')}
           ${line('Машина', b.car, '−')}
           ${line('ДМС', b.insurance, '−')}
+          ${line(D.HEALTH_TEXT.rows.life, b.life, '−')}
+          ${line(D.HEALTH_TEXT.rows.borrower, b.borrower, '−')}
           ${line(`Платежи по кредитам ${q('annuity')}`, b.loans, '−')}
         </div>
         <div class="total ${b.balance >= 0 ? 'pos' : 'neg'}">
@@ -386,7 +389,20 @@
           <div><b>🩺 ДМС</b><small>${money(C.insuranceCost * S.priceIndex)} в год. Покрывает ${pct(C.insuranceCover, 0)} расходов на лечение.</small></div>
           <button class="btn ${S.insurance ? 'btn-on' : ''}" data-act="insurance">${S.insurance ? 'Включено ✓' : 'Оформить'}</button>
         </div>
+        ${renderLifeInsurance()}
       </div>`;
+  }
+
+  // Страховка жизни — только в полной семье; взнос из движка (householdView.life)
+  function renderLifeInsurance() {
+    const hv = E.householdView(S);
+    if (!hv) return '';
+    const HT = D.HEALTH_TEXT;
+    return `
+        <div class="decision">
+          <div><b>🛡️ ${HT.lifeH} ${q('lifeInsurance')}</b><small>${esc(HT.lifeDesc(hv.life.premium))}</small></div>
+          <button class="btn ${hv.life.on ? 'btn-on' : ''}" data-act="lifeInsurance">${hv.life.on ? 'Включено ✓' : 'Оформить'}</button>
+        </div>`;
   }
 
   function renderEconomy() {
@@ -871,7 +887,7 @@
       case 'sellHome':
         if (confirm('Продать квартиру? Ты снова будешь снимать жильё.')) doAct('sellHome');
         break;
-      case 'course': case 'jobHunt': case 'insurance': doAct(act); break;
+      case 'course': case 'jobHunt': case 'insurance': case 'lifeInsurance': doAct(act); break;
     }
   });
 
