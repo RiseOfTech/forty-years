@@ -28,6 +28,13 @@
     const t0 = { rng: (s.seed ^ Math.imul(s.year, 0x9E3779B1 | 0) ^ k) | 0 };
     return rand(t0);
   }
+  // Отдельный поток для курса валюты: от сида, года и номера броска k (0 — прыжок, 1–2 — мировая инфляция, 3–4 — отклонение).
+  // Константы другие, чем у monthRand, чтобы потоки не совпадали; основной RNG не трогается.
+  function fxRand(s, k) {
+    const t0 = { rng: (s.seed ^ Math.imul(s.year, 0x85EBCA6B | 0) ^ Math.imul(k + 1, 0xC2B2AE35 | 0)) | 0 };
+    return rand(t0);
+  }
+  const fxRandn = (s, k) => { const u = Math.max(1e-12, fxRand(s, k)); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * fxRand(s, k + 1)); };
 
   // ---------- Финансовые формулы ----------
   function annuity(principal, rate, years) {
@@ -57,11 +64,13 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 11, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 12, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       // цена покупки вклада и акций (средняя цена); прибыль за год — рынок с прошлого хода (проценты, доходность, рост квартиры, обвал)
-      cost: { deposit: 0, stocks: 0 }, gains: { year: 0 },
+      cost: { deposit: 0, stocks: 0, fx: 0 }, gains: { year: 0 },
+      // курс твёрдой валюты (₽ за 1 $), реальное отклонение (лог), доллары на счёте, курс прошлого хода; null — в стране нет валюты
+      fx: null,
       // переводы хода из наличных ({ act, share }) для «Как в прошлом году»; lastPlan — переводы прошлого хода
       plan: { moves: [], repeated: false }, lastPlan: [],
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
@@ -77,10 +86,14 @@
       // долг по кредитке, взятый на ленте в этом году: сумма и сумма × (12 − месяц) / 12 (для процентов за оставшиеся месяцы)
       laneDebt: { card: 0, part: 0 },
       stats: { cardYears: 0, cardRateSum: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0,
-        regimeYears: {}, realDeposit: 1, realStock: 1 },
+        regimeYears: {}, realDeposit: 1, realStock: 1,
+        // валюта (в ценах старта): куплено и продано, число прыжков курса, курс на старте — для урока и balance-sim
+        fxBought: 0, fxSold: 0, fxJumps: 0, fxRate0: C.fx.startRate },
       twin: 0, history: [], log: [], final: null,
     };
     const K = countryOf(s);
+    // валюта — только в стране с блоком fx; случайные числа курса — из отдельного потока (fxRand)
+    if (K.fx) s.fx = { rate: C.fx.startRate, dev: 0, units: 0, last: null };
     // домохозяйство и статистика детей — только в полной семье; в «Обычной» форма как в v1, кроме детей-объектов
     if (K.family === 'full') {
       // брак: marriages — номер последнего брака, exes — бывшие партнёры (для алиментов), heavyUntil — кулдаун тяжёлых ударов,
@@ -132,7 +145,15 @@
   // ---------- Показатели ----------
   const consumerDebt = (s) => s.card + s.loans.filter((l) => l.kind !== 'mortgage').reduce((a, l) => a + l.balance, 0);
   const totalDebt = (s) => s.card + s.loans.reduce((a, l) => a + l.balance, 0);
-  const assets = (s) => s.cash + s.deposit + s.stocks + (s.home ? s.home.value : 0);
+  // Валютный счёт: спред страны, курс продажи (банк покупает $) и покупки, стоимость в рублях по курсу продажи
+  const fxSpread = (s) => countryOf(s).fx.spread;
+  const fxBid = (s) => s.fx.rate * (1 - fxSpread(s) / 2);
+  const fxAsk = (s) => s.fx.rate * (1 + fxSpread(s) / 2);
+  const fxValue = (s) => (s.fx ? round(s.fx.units * fxBid(s)) : 0);
+  // Позиции с ценой покупки: вклад, акции и (в стране с валютой) валютный счёт
+  const posKey = (s, k) => k === 'deposit' || k === 'stocks' || (k === 'fx' && !!s.fx);
+  const posValue = (s, k) => (k === 'fx' ? fxValue(s) : s[k]);
+  const assets = (s) => s.cash + s.deposit + fxValue(s) + s.stocks + (s.home ? s.home.value : 0);
   const netWorth = (s) => assets(s) - totalDebt(s);
   const kidAge = (s, k) => s.year - k.born;
   const activeKids = (s) => s.kids.filter((k) => kidAge(s, k) < C.kidYears).length;
@@ -302,15 +323,43 @@
   // ---------- Деньги ----------
   // Позиции вклада и акций (k — 'deposit' | 'stocks'): вне рынка всё изменение идёт через эти два помощника.
   // Пополнение / покупка: стоимость и цена покупки растут на x.
-  function putTo(s, k, x) { s[k] += x; s.cost[k] += x; }
+  function putTo(s, k, x) {
+    if (k === 'fx') return fxBuy(s, x);
+    s[k] += x; s.cost[k] += x;
+  }
   // Снятие / продажа: цена покупки уменьшается на ту же долю, что и стоимость (средняя цена).
   function takeFrom(s, k, x) {
+    if (k === 'fx') return fxSell(s, x);
     const v = s[k];
     s.cost[k] = v > 0 ? s.cost[k] * (1 - x / v) : 0;
     s[k] -= x;
     if (s[k] < 1) s.cost[k] = 0;   // остаток от округления — позиции нет
   }
-  // Списать сумму: сначала наличные, потом вклад, остаток — на кредитку. Возвращает сумму на кредитке.
+  // Валютный счёт (наличные двигает вызывающий код): покупка на rub рублей по курсу покупки; цена покупки — в рублях
+  function fxBuy(s, rub) {
+    s.fx.units += rub / fxAsk(s);
+    s.cost.fx += rub;
+    s.stats.fxBought += rub / s.priceIndex;
+  }
+  // Продажа на rub рублей (не больше стоимости счёта) по курсу продажи; цена покупки — на ту же долю долларов
+  function fxSell(s, rub) {
+    const u = Math.min(s.fx.units, rub / fxBid(s));
+    const share = s.fx.units > 0 ? u / s.fx.units : 0;
+    s.cost.fx *= 1 - share;
+    s.fx.units -= u;
+    if (fxValue(s) < 1) { s.fx.units = 0; s.cost.fx = 0; }   // остаток от округления — позиции нет
+    s.stats.fxSold += rub / s.priceIndex;
+  }
+  // Нехватка из валютного счёта: продать валюты не больше чем на rest рублей (по курсу продажи), запись в журнал.
+  // Возвращает, сколько рублей получено. Без валюты в стране — 0.
+  function fromFx(s, rest) {
+    const x = Math.min(fxValue(s), rest);
+    if (!(x > 0)) return 0;
+    fxSell(s, x);
+    log(s, D.CURRENCY_TEXT.shortLog(money(x)), 'warn');
+    return x;
+  }
+  // Списать сумму: наличные → вклад → валютный счёт → кредитка. Возвращает сумму на кредитке.
   function pay(s, amount) {
     let rest = round(amount);
     const fc = Math.min(s.cash, rest); s.cash -= fc; rest -= fc;
@@ -318,6 +367,7 @@
       const fd = Math.min(s.deposit, rest); takeFrom(s, 'deposit', fd); rest -= fd;
       if (fd > 0) log(s, `Не хватило наличных — снято со вклада ${money(fd)}.`, 'warn');
     }
+    if (rest > 0) rest -= fromFx(s, rest);
     if (rest > 0) {
       s.card += rest;
       s.stats.maxCard = Math.max(s.stats.maxCard, s.card / s.priceIndex);
@@ -325,13 +375,14 @@
     }
     return rest;
   }
-  // Оплата тяжёлого удара (лечение, похороны, юрист при разводе): наличные → вклад → акции → кредитка.
+  // Оплата тяжёлого удара (лечение, похороны, юрист при разводе): наличные → вклад → валюта → акции → кредитка.
   // Продажа акций мимо ACTIONS.sellStocks — не паника (panicSold не растёт). Возвращает сумму на кредитке.
   function payHeavy(s, amount) {
     let rest = round(amount);
     const fc = Math.min(s.cash, rest); s.cash -= fc; rest -= fc;
     const fd = Math.min(s.deposit, rest); takeFrom(s, 'deposit', fd); rest -= fd;
     if (fd > 0) log(s, `Не хватило наличных — снято со вклада ${money(fd)}.`, 'warn');
+    if (rest > 0) rest -= fromFx(s, rest);
     const fs = Math.min(s.stocks, rest); takeFrom(s, 'stocks', fs); rest -= fs;
     if (fs > 0) log(s, `Не хватило наличных и вклада — продано акций на ${money(fs)}.`, 'warn');
     return rest > 0 ? pay(s, rest) : 0;
@@ -492,11 +543,13 @@
     const T = round(q * common - eq);
     return { q, prenup: P.prenup, common: round(common), personal: round(personal), commonHome, mode: m, T, loss, eq, share: Math.max(0, T + eq) };
   }
-  // Выплата партнёру: наличные → вклад → акции → кредит. Продажа акций мимо ACTIONS.sellStocks (не паника).
+  // Выплата партнёру: наличные → вклад → валюта → акции → кредит. Продажа акций мимо ACTIONS.sellStocks (не паника).
   function payOut(s, amount) {
     let rest = round(amount);
     const take = (k) => { const x = Math.min(s[k], rest); if (k === 'cash') s[k] -= x; else takeFrom(s, k, x); rest -= x; };
-    take('cash'); take('deposit'); take('stocks');
+    take('cash'); take('deposit');
+    if (rest > 0) rest -= fromFx(s, rest);
+    take('stocks');
     if (rest > 0) addLoan(s, D.MARRIAGE_TEXT.payoutLoan, rest, s.macro.keyRate + C.mortgageSpread, M.payoutYears, 'payout');
     return rest;
   }
@@ -705,10 +758,19 @@
       // на ленте траты событий — как тяжёлый удар (наличные → вклад → акции → кредитка)
       pay: (x) => payEvent(s, x),
       gain: (x) => { s.cash += round(x); },
-      // вклад и акции вне рынка — с ценой покупки (k — 'deposit' | 'stocks'): put — пополнение, take — списание
-      put: (k, x) => { if (k !== 'deposit' && k !== 'stocks') throw new Error('put: ' + k); putTo(s, k, x); },
+      // вклад, акции и валютный счёт вне рынка — с ценой покупки (k — 'deposit' | 'stocks' | 'fx'): put — пополнение, take — списание
+      // (fx — сумма в рублях по курсу банка; в стране без валюты put бросает ошибку, take ничего не делает)
+      put: (k, x) => { if (!posKey(s, k)) throw new Error('put: ' + k); putTo(s, k, x); },
       // списание не больше стоимости позиции: цена покупки не уходит в минус
-      take: (k, x) => { if (k !== 'deposit' && k !== 'stocks') throw new Error('take: ' + k); takeFrom(s, k, Math.min(x, s[k])); },
+      take: (k, x) => {
+        if (k === 'fx' && !s.fx) return;
+        if (!posKey(s, k)) throw new Error('take: ' + k);
+        const v = posValue(s, k);
+        if (k === 'fx' && !(Math.min(x, v) > 0)) return;
+        takeFrom(s, k, Math.min(x, v));
+      },
+      // стоимость позиции в рублях (валютный счёт — по курсу продажи, без валюты — 0)
+      value: (k) => posValue(s, k),
       happy: (d) => { s.happiness = clamp(s.happiness + d, 0, 100); },
       loan: (name, amount, rate, years, kind) => addLoan(s, name, amount, rate, years, kind || 'consumer'),
       buyHome: (down, rate) => buyHome(s, down, rate),
@@ -872,6 +934,23 @@
       regime: reg.id, regimeYear: reg.year, regimeChanged: entered,
     };
     applyShock(s);
+    fxJump(s, K, reg.id, entered);
+  }
+
+  // Начало года в стране с валютой: прыжок курса при входе в режим с прыжком (не в первом году партии).
+  // Курс прошлого хода (fx.last) ставится в endYear до дрейфа, поэтому изменение за год включает дрейф прошлого года и прыжок.
+  // Случайность — из отдельного потока (fxRand), основной RNG не трогается.
+  function fxJump(s, K, id, entered) {
+    if (!s.fx) return;
+    const J0 = K.fx.jumps && K.fx.jumps[id];
+    if (!entered || !J0 || s.year === 1) return;
+    const J = J0[0] + fxRand(s, 0) * (J0[1] - J0[0]);
+    const v0 = fxValue(s);
+    s.fx.rate *= 1 + J;
+    s.fx.dev += Math.log(1 + J);
+    s.gains.year += fxValue(s) - v0;
+    s.stats.fxJumps++;
+    if (levelOf(s) >= 2) log(s, D.CURRENCY_TEXT.jumpLog(J, s.fx.rate), 'warn');
   }
 
   function rollEvents(s) {
@@ -1223,6 +1302,24 @@
       if (s.macro.crisis) s.stats.panicSold++;
       return ok(`Продано акций: ${money(a)}`);
     },
+    // валютный счёт (уровень «Вкладчик», только в стране с валютой): сумма в рублях, по курсу банка со спредом
+    buyFx(s, a) {
+      if (!s.fx) return fail(D.CURRENCY_TEXT.noCountry);
+      a = Math.min(round(a), s.cash);
+      if (!(a > 0)) return fail('Нет свободных наличных');
+      const u0 = s.fx.units;
+      s.cash -= a; fxBuy(s, a);
+      return ok(D.CURRENCY_TEXT.bought(a, s.fx.units - u0));
+    },
+    // продажа на сумму, которую нужно получить; не больше стоимости счёта; паникой не считается
+    sellFx(s, a) {
+      if (!s.fx) return fail(D.CURRENCY_TEXT.noCountry);
+      a = Math.min(round(a), fxValue(s));
+      if (!(a > 0)) return fail(D.CURRENCY_TEXT.empty);
+      const u0 = s.fx.units;
+      fxSell(s, a); s.cash += a;
+      return ok(D.CURRENCY_TEXT.sold(a, u0 - s.fx.units));
+    },
     payCard(s, a) {
       a = Math.min(round(a), s.cash, s.card);
       if (!(a > 0)) return fail(s.card <= 0 ? 'Долга по кредитке нет' : 'Нет наличных');
@@ -1353,7 +1450,7 @@
     return r;
   }
   // Переводы хода, которые повторяет «Как в прошлом году»
-  const PLAN_MOVES = ['payCard', 'deposit', 'buyStocks'];
+  const PLAN_MOVES = ['payCard', 'deposit', 'buyFx', 'buyStocks'];
   // «Как в прошлом году»: переводы прошлого хода в том же порядке, каждый — та же доля от текущих наличных.
   // Невозможный перевод пропускается; раз за ход; без случайных чисел.
   function repeatMoves(s) {
@@ -1380,7 +1477,7 @@
     // в полной семье ребёнок младше 18 у другого родителя даёт 2, а не 4; в «Обычной» формула v1
     const young = s.household ? s.kids.filter((k) => kidAge(s, k) < C.kidYears && k.livesWith !== 'other').length : activeKids(s);
     t += Math.min(12, young * 4 + (s.kids.length - young) * 2);
-    const liquid = s.cash + s.deposit;
+    const liquid = s.cash + s.deposit + fxValue(s);
     const yearSpend = b.expenses + b.loans;
     if (liquid >= yearSpend / 2) t += 6;
     else if (liquid < yearSpend / 12) t -= 4;
@@ -1464,6 +1561,9 @@
     // прибыль за год для портфеля: рынок этого года; обвал следующего года добавит applyShock
     s.gains.year = depInt + stockGain + homeGain;
     rep.depInt = depInt; rep.stockGain = stockGain; rep.homeGain = homeGain;
+    // курс валюты: дрейф на разницу инфляций и изменение реального отклонения (отдельный поток, основной RNG не трогается)
+    rep.fxGain = fxDrift(s, m);
+    s.gains.year += rep.fxGain;
     rep.loanInterest = round(loanInterest); rep.cardInt = cardInt;
     s.stats.interestPaid += (loanInterest + cardInt) / s.priceIndex;
     s.stats.interestEarned += depInt / s.priceIndex;
@@ -1531,6 +1631,20 @@
       startYear(s);
     }
     return rep;
+  }
+
+  // Конец года в стране с валютой: курс прошлого хода, мировая инфляция года, возврат отклонения, новый курс.
+  // Возвращает изменение стоимости валютного счёта (переоценку); без валюты — 0.
+  function fxDrift(s, m) {
+    if (!s.fx) return 0;
+    const X = C.fx, K = countryOf(s).fx, f = s.fx;
+    const v0 = fxValue(s);
+    f.last = f.rate;
+    const wi = clamp(X.worldInf + fxRandn(s, 1) * X.worldInfSd, X.worldInfMin, X.worldInfMax);
+    const dev = f.dev * (1 - K.revert) + fxRandn(s, 3) * K.sd;
+    f.rate *= (1 + m.inflation) / (1 + wi) * Math.exp(dev - f.dev);
+    f.dev = dev;
+    return fxValue(s) - v0;
   }
 
   // Шаг 9 года в полной семье. b — бюджет года, PI0 — индекс цен, по которому он посчитан.
@@ -1611,7 +1725,7 @@
     const living = C.baseLiving * ls.mult * (s.partner ? C.partnerLivingMult : 1) * PI;
     const housing = s.home ? s.home.value * C.homeMaintenance : C.rent * ls.housing * s.rentMult * PI;
     const need = living + housing + (s.car ? C.carUpkeep * PI : 0);
-    const liquid = s.cash + s.deposit + s.stocks - totalDebt(s);
+    const liquid = s.cash + s.deposit + fxValue(s) + s.stocks - totalDebt(s);
     const pens = pension(s);
     const passive = C.safeWithdrawal * Math.max(0, liquid);
     const coverage = (pens + passive) / need;
@@ -1673,6 +1787,13 @@
         sandIncome: st.sandIncome, inherit: P.inherit, goneAge: P.goneAge, careAge: st.careAge };
       if (P.peak !== 'well' || P.inherit > 0) lessons.push(D.PARENTS_TEXT.lesson(Object.assign({ care: st.careAge != null }, parents)));
     }
+    // урок о валюте — если игрок покупал валюту (после уроков о стране и семье, перед уплаченными процентами)
+    let fx = null;
+    if (s.fx && s.stats.fxBought > 0) {
+      fx = { bought: s.stats.fxBought, sold: s.stats.fxSold, left: fxValue(s) / PI, rateX: s.fx.rate / s.stats.fxRate0, priceX: PI,
+        realDeposit: s.stats.realDeposit };
+      lessons.push(D.CURRENCY_TEXT.lesson(fx));
+    }
     if (s.stats.interestPaid > 0) lessons.push(`Банкам уплачено процентов на ${money(s.stats.interestPaid)}, а получено с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
     if (s.stats.cardYears > 0) {
       // в «Обычной» — текст v1; в стране с режимами — средняя фактическая ставка за годы с долгом
@@ -1694,6 +1815,7 @@
       ...(kidSums ? { kids, kidSpent: kidSums.spent, kidSpentEarly: kidSums.early, kidEarlyIndex: kidSums.earlyIndex, kidLostIncome: kidSums.lost } : {}),
       ...(marriage || {}),
       ...(parents ? { parents } : {}),
+      ...(s.fx ? { fx: { rate: s.fx.rate, rateX: s.fx.rate / s.stats.fxRate0, jumps: s.stats.fxJumps, value: fxValue(s), lesson: !!fx } } : {}),
       score: round(Math.max(0, nwReal) / 10000 + avgHappy * 10),
     };
   }
@@ -1876,13 +1998,14 @@
     const pos = {
       cash: () => ({ value: s.cash, cost: null, note: T.notes.cash }),
       deposit: () => ({ value: s.deposit, cost: s.cost.deposit, note: pct(m.depositRate || 0) }),
+      fx: () => ({ value: fxValue(s), cost: s.cost.fx, note: T.notes.fx(s.fx.units, s.fx.rate) }),
       stocks: () => ({ value: s.stocks, cost: s.cost.stocks, note: T.notes.stocks }),
       home: () => ({ value: s.home.value, cost: s.home.bought, note: T.notes.home }),
     };
     const rows = {};
     Object.keys(D.INSTRUMENTS).forEach((id) => {
       const I = D.INSTRUMENTS[id];
-      if (I.level > lvl || (I.when === 'home' && !s.home) || !pos[id]) return;
+      if (I.level > lvl || (I.when === 'home' && !s.home) || (I.when === 'fx' && !s.fx) || !pos[id]) return;
       const p = pos[id]();
       const gain = p.cost == null ? null : p.value - p.cost;
       (rows[I.group] = rows[I.group] || []).push({ id, name: I.name, icon: I.icon, term: I.term, note: p.note,
@@ -1914,8 +2037,17 @@
     };
   }
 
+  // Курс для панели «Экономика»: null без валюты в стране и ниже уровня «Вкладчик»; change — изменение с прошлого хода (null в первом)
+  function fxView(s) {
+    if (!s.fx || levelOf(s) < 2) return null;
+    const f = s.fx, T = D.CURRENCY_TEXT;
+    const change = f.last ? f.rate / f.last - 1 : null;
+    return { rate: f.rate, change, spread: fxSpread(s), buy: fxAsk(s), sell: fxBid(s), units: f.units, value: fxValue(s),
+      label: T.economy, rateText: '1 $ = ' + T.rate(f.rate), changeText: change == null ? null : T.change(change) };
+  }
+
   const Engine = {
-    newGame, portfolio, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
+    newGame, portfolio, fxView, fxValue, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
     // лента года: переход к ленте, бегунок, ближайшая остановка, истечение ложной срочности
     liveYear, advance, nextStop, timeoutEvent,
     netWorth, totalDebt, consumerDebt, assets, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,
@@ -1925,6 +2057,8 @@
     illChance, accidentChance, treatOdds, lossQuote, lifePremium,
     // родители: шансы шагов года, возраст родителей
     parentChances, parentAge: (s) => (s.parents ? parentAge(s) : null),
+    // валюта: поток случайных чисел курса (s и номер броска; s.rng не трогается), итоги партии по текущему состоянию
+    fxRandn, computeFinal,
     CONFIG: C,
   };
   root.Engine = Engine;

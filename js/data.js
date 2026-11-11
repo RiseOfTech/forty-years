@@ -70,6 +70,9 @@
       stockVol: 0.16,
       realHouse: 0.01,
     },
+    // Твёрдая валюта (условный доллар) в странах с COUNTRIES[].fx: курс на старте (₽ за 1 $) и мировая инфляция года
+    // worldInf + N(0, worldInfSd) в пределах [worldInfMin, worldInfMax]. Параметры курса по странам — в COUNTRIES[].fx.
+    fx: { startRate: 100, worldInf: 0.02, worldInfSd: 0.005, worldInfMin: 0, worldInfMax: 0.05 },
     // Семья в режиме 'full'. Суммы — в ценах старта, умножаются на индекс цен. Числа — ориентиры для баланса.
     family: {
       // уровень трат на детей: mult — множитель расходов по этапам, gain — прирост шансов ребёнка в год, happy — к цели счастья
@@ -308,6 +311,9 @@
       health: { mortality: 1.0, survivor: 0.2, borrowerInsurance: false },
       // нужда родителей (временная модель до этапа 3): во сколько раз помощь, уход и всплески дороже базовых сумм
       parents: { need: 0.4 },
+      // валюта: spread — спред банка (половина при покупке, половина при продаже), sd — шум реального отклонения курса за год,
+      // revert — доля отклонения, которая уходит за год, jumps — прыжок курса при входе в режим, [мин, макс] доли
+      fx: { spread: 0.01, sd: 0.04, revert: 0.3, jumps: { recession: [0.03, 0.10] } },
     },
     commodity: {
       id: 'commodity', name: 'Сырьевая', motif: 'по мотивам России', risk: 2, family: 'full',
@@ -326,6 +332,7 @@
       overrides: { growth: { infMean: 0.06 }, stagnation: { infMean: 0.04 } },
       health: { mortality: 1.6, survivor: 0.1, borrowerInsurance: true },
       parents: { need: 1.0 },
+      fx: { spread: 0.02, sd: 0.08, revert: 0.3, jumps: { fxCrisis: [0.40, 0.80], recession: [0.05, 0.15] } },
     },
     chronic: {
       id: 'chronic', name: 'Хроническая инфляция', motif: 'по мотивам Турции и Аргентины', risk: 3, family: 'full',
@@ -344,6 +351,7 @@
       overrides: { growth: { infMean: 0.12, infMin: 0.08, infMax: 0.20 } },
       health: { mortality: 1.3, survivor: 0.08, borrowerInsurance: false },
       parents: { need: 1.3 },
+      fx: { spread: 0.03, sd: 0.08, revert: 0.25, jumps: { fxCrisis: [0.50, 1.00], hyper: [0.20, 0.50], recession: [0.05, 0.15] } },
     },
   };
 
@@ -426,12 +434,12 @@
   // Уровень открывает инструменты, экономику не меняет. available — можно ли выбрать сейчас.
   const DIFFICULTIES = [
     { id: 'novice', name: 'Новичок', level: 1, available: true, desc: 'Вклад, индекс акций, кредиты, квартира и карьера — как в первой версии' },
-    { id: 'depositor', name: 'Вкладчик', level: 2, available: false, desc: 'Валюта, фонд ликвидности, облигации и налоги' },
+    { id: 'depositor', name: 'Вкладчик', level: 2, available: true, desc: 'Как «Новичок» плюс валютный счёт: доллар со спредом банка' },
     { id: 'investor', name: 'Инвестор', level: 3, available: false, desc: 'Зарубежный брокер, отдельные акции, заморозки' },
     { id: 'expert', name: 'Эксперт', level: 4, available: false, desc: 'Стройка, сдача квартиры в аренду, крипта' },
   ];
   // Минимальный уровень действия: { <действие>: <уровень> }. Нет в списке — уровень 1 («Новичок»).
-  const ACTION_LEVELS = { repeatPlan: 1 };
+  const ACTION_LEVELS = { repeatPlan: 1, buyFx: 2, sellFx: 2 };
 
   // ---------- Портфель ----------
   // Группы панели «Портфель» по порядку; «Долги» (кредитка и кредиты) строит сводка движка
@@ -440,10 +448,11 @@
     { id: 'growth', name: 'Рост' }, { id: 'debt', name: 'Долги' },
   ];
   // Реестр инструментов: группа, название, значок, термин словаря, минимальный уровень, действия строки;
-  // when: 'home' — строка только при своей квартире. Следующие change этапа 3 добавляют строки сюда.
+  // when: 'home' — строка только при своей квартире, 'fx' — только в стране с валютой. Следующие change этапа 3 добавляют строки сюда.
   const INSTRUMENTS = {
     cash:    { group: 'hand',    name: 'Наличные',     icon: '💵', term: null,       level: 1, actions: [] },
     deposit: { group: 'protect', name: 'Вклад',        icon: '🏦', term: 'deposit',  level: 1, actions: ['deposit', 'withdraw'] },
+    fx:      { group: 'protect', name: 'Валютный счёт', icon: '💱', term: 'fx',      level: 2, actions: ['buyFx', 'sellFx'], when: 'fx' },
     stocks:  { group: 'growth',  name: 'Индекс акций', icon: '📈', term: 'stocks',   level: 1, actions: ['buyStocks', 'sellStocks'] },
     home:    { group: 'growth',  name: 'Квартира',     icon: '🏠', term: 'mortgage', level: 1, actions: [], when: 'home' },
   };
@@ -451,17 +460,51 @@
     title: 'Портфель', year: 'за год', all: 'всего', amount: 'Сумма, ₽', cash: 'Наличных',
     assets: 'активы', debts: 'долги', noDebt: 'Долгов нет', card: 'Кредитка', cardIcon: '💳', loanIcon: '🧾',
     live: 'Год идёт: только просмотр',
-    actions: { deposit: 'положить', withdraw: 'снять', buyStocks: 'купить', sellStocks: 'продать', payCard: 'погасить', prepay: 'погасить' },
-    hints: { prepay: 'Погасить досрочно суммой из поля «Сумма» в «Портфеле»', payCard: 'Погасить кредитку суммой из поля «Сумма»' },
-    notes: { cash: '0%', stocks: 'индекс', home: 'своя', loan: (rate, payment) => `${fmt.pct(rate)}, ${fmt.money(payment)}/год` },
+    actions: { deposit: 'положить', withdraw: 'снять', buyFx: 'купить', sellFx: 'продать', buyStocks: 'купить', sellStocks: 'продать', payCard: 'погасить', prepay: 'погасить' },
+    hints: { prepay: 'Погасить досрочно суммой из поля «Сумма» в «Портфеле»', payCard: 'Погасить кредитку суммой из поля «Сумма»',
+      buyFx: 'Купить доллары на сумму из поля «Сумма» по курсу банка', sellFx: 'Продать доллары на сумму из поля «Сумма» по курсу банка' },
+    notes: { cash: '0%', stocks: 'индекс', home: 'своя', loan: (rate, payment) => `${fmt.pct(rate)}, ${fmt.money(payment)}/год`,
+      fx: (units, rate) => `${fmtUsd(units)} · 1 $ = ${fmtRate(rate)}` },
     // «Как в прошлом году»: кнопка, подсказка со списком шагов, отказы и подписи выполненного
     repeat: 'Как в прошлом году',
     repeatHint: 'Повторить переводы прошлого хода теми же долями от наличных',
     repeatNone: 'В прошлом году переводов не было',
     repeatUsed: 'Уже повторено в этом году',
     repeatNothing: 'Сейчас ни один из прошлогодних переводов невозможен',
-    moves: { payCard: 'погасить кредитку', deposit: 'на вклад', buyStocks: 'купить индекс' },
-    moveDone: { payCard: 'по кредитке', deposit: 'на вклад', buyStocks: 'в индекс' },
+    moves: { payCard: 'погасить кредитку', deposit: 'на вклад', buyFx: 'купить валюту', buyStocks: 'купить индекс' },
+    moveDone: { payCard: 'по кредитке', deposit: 'на вклад', buyFx: 'в валюту', buyStocks: 'в индекс' },
+  };
+
+  // ---------- Валюта ----------
+  // Доллары и курс: «985 $», «1 $ = 101 ₽» (крупный курс — через money)
+  function fmtUsd(u) {
+    const a = Math.round(u);
+    return (a >= 1e6 ? (a / 1e6).toFixed(a >= 1e8 ? 0 : 2).replace('.', ',') + ' млн' : a.toLocaleString('ru-RU')) + ' $';
+  }
+  function fmtRate(r) { return r >= 1000 ? money(r) : Math.round(r) + ' ₽'; }
+  const CURRENCY_TEXT = {
+    usd: fmtUsd, rate: fmtRate,
+    economy: 'Доллар',
+    change: (x) => `${x >= 0 ? '+' : '−'}${Math.round(Math.abs(x) * 100)}% за год`,
+    // журнал: прыжок курса (с уровня «Вкладчик») и продажа валюты при нехватке
+    jumpLog: (j, rate) => `Доллар подорожал на ${Math.round(j * 100)}%: 1 $ = ${fmtRate(rate)}.`,
+    shortLog: (x) => `Не хватило наличных и вклада — продано валюты на ${x}.`,
+    // действия
+    bought: (rub, u) => `В валюту: ${money(rub)} → ${fmtUsd(u)}`,
+    sold: (rub, u) => `Продано валюты: ${fmtUsd(u)} → ${money(rub)}`,
+    noCountry: 'В этой стране нет валютного счёта',
+    empty: 'На валютном счёте пусто',
+    // урок финала: вложено, продано (сам игрок, нехватка, банкротство) и осталось (в ценах старта), рост курса против роста цен,
+    // вклад в реальных деньгах
+    lesson: (x) => {
+      const times = (v) => '×' + (v >= 10 ? Math.round(v).toLocaleString('ru-RU') : (v >= 1 ? v.toFixed(1) : v.toFixed(2)).replace('.', ','));
+      const real = x.rateX / x.priceX;
+      const verdict = real > x.realDeposit ? 'Здесь валюта сберегла деньги лучше вклада.'
+        : 'Здесь вклад сберёг деньги лучше валюты: доллар без процентов, а за каждый обмен платится спред.';
+      return `В валюту вложено ${money(x.bought)}, продано валюты на ${money(x.sold)}, на счёте осталось ${money(x.left)} (в ценах старта). ` +
+        `Доллар за партию подорожал ${times(x.rateX)}, а цены выросли ${times(x.priceX)}: в реальных деньгах доллар стал ${times(real)}, ` +
+        `рубль на вкладе — ${times(x.realDeposit)}. ${verdict}`;
+    },
   };
 
   const LIFESTYLES = [
@@ -537,7 +580,7 @@
     {
       id: 'layoff', due: 0, forced: true, icon: '📦', title: 'Сокращение',
       text: (s, g) => {
-        const months = s.macro ? Math.floor((s.cash + s.deposit) / Math.max(1, g.monthSpend())) : 0;
+        const months = s.macro ? Math.floor((s.cash + s.deposit + g.value('fx')) / Math.max(1, g.monthSpend())) : 0;
         return `Компания сокращает штат, и ты в списке. Твоих сбережений хватит примерно на ${months} мес. жизни.`;
       },
       choices: () => [
@@ -565,8 +608,9 @@
         } },
         { label: 'Банкротство', note: 'Долги спишут, но заберут все сбережения и акции; кредиты не дадут 5 лет', run: (s, g) => {
           const debt = s.card + s.loans.filter((l) => l.kind !== 'mortgage').reduce((a, l) => a + l.balance, 0);
-          const seized = s.cash + s.deposit + s.stocks;
-          s.cash = 0; g.take('deposit', s.deposit); g.take('stocks', s.stocks); s.card = 0;
+          const fx = g.value('fx');
+          const seized = s.cash + s.deposit + fx + s.stocks;
+          s.cash = 0; g.take('deposit', s.deposit); g.take('fx', fx); g.take('stocks', s.stocks); s.card = 0;
           if (s.stats.startCard && s.stats.startCardFreeAge == null) s.stats.startCardLost = true;   // стартовый долг «Должника» закрыт не сам
           s.loans = s.loans.filter((l) => l.kind === 'mortgage');
           s.flags.bankruptYear = s.year; s.stats.bankrupt = (s.stats.bankrupt || 0) + 1; g.happy(-15);
@@ -1370,6 +1414,8 @@
     { id: 'deposit', term: 'Вклад', text: 'Деньги в банке под процент. Надёжно (вклады застрахованы до 1,4 млн ₽ в одном банке) и можно быстро снять. Но доходность обычно лишь немного выше инфляции.' },
     { id: 'stocks', term: 'Акции и индексный фонд', text: 'Акция — доля в компании. Индексный фонд — «корзина» из сотен компаний сразу. В долгую он в среднем растёт быстрее инфляции, но может сильно падать в отдельные годы.' },
     { id: 'cost', term: 'Цена покупки и прибыль', text: 'Цена покупки — сколько денег вложено в позицию. Прибыль — разница между тем, сколько позиция стоит сейчас, и ценой покупки. Если продать часть, цена покупки уменьшается на ту же долю (по средней цене). «За год» — что принёс рынок с прошлого хода: проценты, рост или падение акций и квартиры. Прибыль считается в рублях этого года, без поправки на инфляцию: реальный капитал — в карточке «Капитал».' },
+    { id: 'fx', term: 'Валютный счёт и курс', text: 'Счёт в твёрдой валюте (в игре — условный доллар). Курс — сколько рублей стоит 1 $. Он растёт примерно на разницу между местной и мировой инфляцией, а при входе в кризис может подскочить на десятки процентов. Поэтому в стране с высокой инфляцией доллар защищает сбережения. Процентов на счёте нет: в стабильной стране, где инфляция низкая, а вклад приносит процент, доллар обычно проигрывает вкладу.' },
+    { id: 'spread', term: 'Спред', text: 'Разница между курсом, по которому банк продаёт валюту, и курсом, по которому покупает. Это плата за каждый обмен: купить доллары и сразу продать — значит потерять спред (в игре 1–3% в зависимости от страны). Частые обмены «туда-обратно» съедают деньги.' },
     { id: 'diversification', term: 'Диверсификация', text: '«Не клади все яйца в одну корзину». Чем больше разных активов, тем меньше вред от провала одного из них. Индексный фонд — уже диверсифицированный портфель.' },
     { id: 'compound', term: 'Сложный процент', text: 'Проценты начисляются и на проценты. 100 тыс под 7% в год через 10 лет станут ~197 тыс, через 30 лет ~761 тыс, через 40 лет ~1,5 млн. Время — главный ингредиент.' },
     { id: 'cushion', term: 'Подушка безопасности', text: 'Запас на 3–6 месяцев расходов на вкладе или счёте. Нужна на случай потери работы, болезни или поломки, чтобы не влезать в долги.' },
@@ -1390,5 +1436,5 @@
     { id: 'happiness', term: 'Счастье (в игре)', text: 'Растёт от комфорта, семьи, своего жилья и спокойствия за деньги. Падает от долгов и стресса. Цель игры — не только капитал, но и хорошая жизнь.' },
   ];
 
-  root.GameData = { CONFIG, LIFESTYLES, EVENTS, MONTHS, TIMELINE_TEXT, SCAM_SECONDS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, PORTFOLIO_GROUPS, INSTRUMENTS, PORTFOLIO_TEXT, FAMILY_TEXT, HOUSEHOLD_TEXT, MARRIAGE_TEXT, HEALTH_TEXT, PARENTS_TEXT, fmt };
+  root.GameData = { CONFIG, LIFESTYLES, EVENTS, MONTHS, TIMELINE_TEXT, SCAM_SECONDS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, PORTFOLIO_GROUPS, INSTRUMENTS, PORTFOLIO_TEXT, CURRENCY_TEXT, FAMILY_TEXT, HOUSEHOLD_TEXT, MARRIAGE_TEXT, HEALTH_TEXT, PARENTS_TEXT, fmt };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -3,9 +3,9 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v11';
+  const SAVE_KEY = 'forty-years-save-v12';
   // Состояние интерфейса рядом с сохранением: открытое окно события, уведомления года (для журнала), панель «Портфель»
-  const UI_KEY = 'forty-years-ui-v11';
+  const UI_KEY = 'forty-years-ui-v12';
   const PT = D.PORTFOLIO_TEXT;
   // Панель «Портфель» новой партии: раскрыта, все группы раскрыты
   const panelDefault = () => ({ open: true, closed: {} });
@@ -39,7 +39,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 11 ? s : null;
+      return s && s.version === 12 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -446,10 +446,13 @@
     const m = S.macro, p = S.prevMacro;
     const R = m.regime && D.REGIMES[m.regime];
     const regime = R ? `<div class="regime ${R.tone}"><span>Режим ${q('regime')}</span><b>${esc(R.name)} · ${m.regimeYear}-й год</b></div>` : '';
+    // курс доллара — с уровня «Вкладчик» в стране с валютой; текст и числа из Engine.fxView
+    const fv = E.fxView(S);
+    const fx = fv ? `<div class="regime fx"><span>${esc(fv.label)} ${q('fx')}</span><b>${esc(fv.rateText)}${fv.changeText ? ` <small>${esc(fv.changeText)}</small>` : ''}</b></div>` : '';
     return `
       <div class="card">
         <h2>Экономика ${m.crisis ? '<span class="tag bad">кризис</span>' : ''}</h2>
-        ${regime}
+        ${regime}${fx}
         <div class="eco">
           <div><span>Ключевая ставка ${q('keyRate')}</span><b>${pct(m.keyRate)}</b></div>
           <div><span>Вклады</span><b>${pct(m.depositRate)}</b></div>
@@ -774,6 +777,7 @@
           ${rep.depInt ? r('Проценты по вкладу', '+' + money(rep.depInt), 'inc') : ''}
           ${rep.stockGain ? r(`Акции за год (${signed2(stockTotal)})`, signed(rep.stockGain), rep.stockGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.homeGain ? r('Квартира подорожала', signed(rep.homeGain), rep.homeGain >= 0 ? 'inc' : 'exp') : ''}
+          ${rep.fxGain ? r('Валютный счёт по новому курсу', signed(rep.fxGain), rep.fxGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.cardInt ? r('Проценты по кредитке', '−' + money(rep.cardInt), 'exp danger') : ''}
         </div>
         <div class="eco">
@@ -871,7 +875,7 @@
       }
       case 'liveYear': {
         const b2 = E.budget(S);
-        if (b2.balance < 0 && S.cash + S.deposit < -b2.balance &&
+        if (b2.balance < 0 && S.cash + S.deposit + E.fxValue(S) < -b2.balance &&
             !confirm(`Расходы больше доходов на ${money(-b2.balance)}, и сбережений не хватит — разница уйдёт в долг по кредитке. Продолжить?`)) return;
         if (!E.liveYear(S)) return;
         ui.marks = [];
@@ -904,7 +908,7 @@
         break;
       }
       case 'fillDown': ui.down = String(Math.ceil(E.homePrice(S) * C.minDown / 1000) * 1000); render(); break;
-      case 'deposit': case 'withdraw': case 'buyStocks': case 'sellStocks': case 'payCard':
+      case 'deposit': case 'withdraw': case 'buyFx': case 'sellFx': case 'buyStocks': case 'sellStocks': case 'payCard':
         if (!amount) return toast({ ok: false, msg: 'Введи сумму в поле «Сумма»' });
         doAct(act, amount); break;
       case 'prepay':
