@@ -162,6 +162,17 @@ function validateCountries() {
       if (Math.abs(sum(row) - 1) > EPS) errs.push(`${cid}, ${rid}: сумма строки ${sum(row)} вместо 1`);
     }
     Object.keys(K.duration || {}).forEach((rid) => known(rid, 'duration'));
+    // валюта: спред 0,5–5%, шум ≥ 0, возврат 0–1, прыжки — по режимам страны, a ≤ b
+    if (K.fx) {
+      const X = K.fx;
+      if (!(X.spread >= 0.005 && X.spread <= 0.05)) errs.push(`${cid}, fx.spread: ${X.spread} вне 0,005–0,05`);
+      if (!(X.sd >= 0)) errs.push(`${cid}, fx.sd: ${X.sd} < 0`);
+      if (!(X.revert >= 0 && X.revert <= 1)) errs.push(`${cid}, fx.revert: ${X.revert} вне 0–1`);
+      for (const [rid, ab] of Object.entries(X.jumps || {})) {
+        known(rid, 'fx.jumps');
+        if (!Array.isArray(ab) || ab.length !== 2 || !(ab[0] <= ab[1]) || !(ab[0] > -1)) errs.push(`${cid}, fx.jumps.${rid}: ${JSON.stringify(ab)}`);
+      }
+    }
   }
   return errs;
 }
@@ -183,6 +194,20 @@ function integrity(s) {
     if (!Number.isFinite(c) || c < 0) return `cost.${k}=${c}`;
     if (s[k] < 1 && c !== 0) return `cost.${k}=${c} при ${k}=${s[k]}`;
   }
+  // валюта: в стране без валюты состояния курса нет; в стране с валютой курс > 0, отклонение конечно, доллары ≥ 0,
+  // цена покупки валютного счёта по правилу позиций
+  const hasFx = !!D.COUNTRIES[s.country].fx;
+  if (!hasFx && s.fx !== null) return 'fx в стране без валюты: ' + JSON.stringify(s.fx);
+  if (hasFx) {
+    const f = s.fx;
+    if (!f) return 'нет fx в стране с валютой';
+    if (!Number.isFinite(f.rate) || !(f.rate > 0)) return 'fx.rate=' + f.rate;
+    if (!Number.isFinite(f.dev)) return 'fx.dev=' + f.dev;
+    if (!Number.isFinite(f.units) || f.units < 0) return 'fx.units=' + f.units;
+    const c = s.cost.fx;
+    if (!Number.isFinite(c) || c < 0) return 'cost.fx=' + c;
+    if (E.fxValue(s) < 1 && c !== 0) return `cost.fx=${c} при стоимости ${E.fxValue(s)}`;
+  } else if (s.cost.fx !== 0) return 'cost.fx=' + s.cost.fx + ' в стране без валюты';
   // после endYear долг ленты обнулён, у кредитов нет месяца ленты
   const ld = laneDebtCheck(s);
   if (ld) return ld;
@@ -406,9 +431,28 @@ const FAMILY_BOTS = {
     year: investorYear,
   },
 };
-const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS);
+// Валютные боты: уровень «Вкладчик», семья и карьера как у базовых, только в странах с валютой.
+const FX_BOTS = {
+  fxAll: {
+    desc: 'как saver, но все свободные деньги в валюту, вклада не держит',
+    difficulty: 'depositor',
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); if (s.cash > 0) E.act(s, 'buyFx', s.cash); },
+  },
+  fxHalf: {
+    desc: 'подушка на вкладе, остальное пополам на вклад и в валюту',
+    difficulty: 'depositor',
+    year: (s) => {
+      E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); topUpCushion(s);
+      if (s.cash > 0) E.act(s, 'deposit', Math.round(s.cash / 2));
+      if (s.cash > 0) E.act(s, 'buyFx', s.cash);
+    },
+  },
+};
+const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS, FX_BOTS);
 const familyFull = (country) => D.COUNTRIES[country].family === 'full';
-const botsFor = (country) => Object.keys(familyFull(country) ? BOTS : BASE_BOTS);
+const hasFx = (country) => !!D.COUNTRIES[country].fx;
+const botsFor = (country) => [...Object.keys(BASE_BOTS), ...(familyFull(country) ? Object.keys(FAMILY_BOTS) : []),
+  ...(hasFx(country) ? Object.keys(FX_BOTS) : [])];
 
 // Нагрузка планирования (вне критериев). Решение — действие бота, изменившее состояние: успешный вызов E.act, кроме
 // повторного выбора уже выбранного уровня, и поиск работы без успеха (он тоже тратит попытку). Счётчик оборачивает E.act
@@ -445,7 +489,7 @@ function planLoad(s, ctx, n) {
 
 function playGame(botName, country, start, seed) {
   const bot = BOTS[botName];
-  const s = E.newGame(seed, { country, start, difficulty: 'novice' });
+  const s = E.newGame(seed, { country, start, difficulty: bot.difficulty || 'novice' });
   const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [], events: 0, familyEvents: 0, years: 0, kidHint: 0,
     load: { news: 0, dec: 0, toast: 0, dec3: 0, now2: 0, plan: 0, planRep: 0, plan3: 0 } };
   const where = `${botName}/${country}/${start}/сид ${seed}`;
@@ -508,6 +552,11 @@ function playGame(botName, country, start, seed) {
   }
   ctx.kids = s.kids.length;
   ctx.cardYears = s.stats.cardYears;
+  // валюта: рост курса за партию, число прыжков, доля валюты в ликвидных сбережениях в конце
+  if (s.fx) {
+    const liquid = s.cash + s.deposit + E.fxValue(s) + s.stocks;
+    ctx.fx = { rateX: s.fx.rate / E.CONFIG.fx.startRate, jumps: s.stats.fxJumps, share: liquid > 0 ? E.fxValue(s) / liquid : 0 };
+  }
   return { final: s.final, ctx };
 }
 
@@ -535,7 +584,7 @@ function regimeStats(games) {
 
 // Прогон одного сценария в одной стране. Статистика режимов — только по «Выпускнику».
 function runCountry(country, start, runs, seed) {
-  const rows = {}; const all = [];
+  const rows = {}; const all = []; const fxGames = [];
   for (const name of botsFor(country)) {
     const games = [];
     for (let i = 0; i < runs; i++) games.push(playGame(name, country, start, seed + i));
@@ -568,7 +617,20 @@ function runCountry(country, start, runs, seed) {
       lost: cared.length ? cared.reduce((a, g) => a + g.final.parents.lost, 0) / cared.length : null };
     // события в год считаются по базовым ботам, чтобы семейные боты не сдвигали оценку длины хода
     if (BASE_BOTS[name]) all.push(...games.map((g) => Object.assign(g, { bot: name })));
+    if (FX_BOTS[name]) fxGames.push(...games.map((g) => Object.assign(g, { bot: name })));
+    if (games[0].ctx.fx) rows[name].fxShare = med(games.map((g) => g.ctx.fx.share));
   }
+  // нагрузка планирования валютных ботов — отдельно (вне критериев)
+  const fxYears = fxGames.reduce((a, g) => a + g.ctx.years, 0);
+  const FL = (k) => fxGames.reduce((a, g) => a + g.ctx.load[k], 0) / fxYears;
+  const fxLoad = fxGames.length ? { plan: FL('plan'), planRep: FL('planRep'), plan3: FL('plan3') } : null;
+  // курс по «Выпускнику» (партии fxAll): рост курса и цен за партию, доля лет с прыжком, доля валюты в сбережениях у валютных ботов
+  const fxAllGames = fxGames.filter((g) => g.bot === 'fxAll');
+  const fxStats = start === 'graduate' && fxAllGames.length ? {
+    rateX: med(fxAllGames.map((g) => g.ctx.fx.rateX)), pi: med(fxAllGames.map((g) => g.final.priceIndex)),
+    jumpYears: fxAllGames.reduce((a, g) => a + g.ctx.fx.jumps, 0) / fxAllGames.reduce((a, g) => a + g.ctx.years, 0),
+    share: Object.fromEntries(Object.keys(FX_BOTS).map((b) => [b, rows[b].fxShare])),
+  } : null;
   // лучший бот и критерии — только по базовым ботам
   const best = Object.keys(BASE_BOTS).sort((a, b) => rows[b].cov - rows[a].cov)[0];
   const years = all.reduce((a, g) => a + g.ctx.years, 0);
@@ -577,7 +639,7 @@ function runCountry(country, start, runs, seed) {
   const L = (k) => all.reduce((a, g) => a + g.ctx.load[k], 0) / years;
   const load = { news: L('news'), dec: L('dec'), toast: L('toast'), dec3: L('dec3'), now2: L('now2'), plan: L('plan'), planRep: L('planRep'), plan3: L('plan3') };
   const family = familyFull(country);
-  return { rows, best, runs, events, load, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
+  return { rows, best, runs, events, load, fxLoad, fxStats, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
     parents: family ? parentStats(all) : null,
     regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
 }
@@ -676,6 +738,16 @@ function printCountry(id, start, r) {
       `лет с ≥3 решениями ${p(L.dec3)}, лет с ≥2 «сейчас» ${p(L.now2)}`);
     console.log(`нагрузка планирования (базовые боты, вне критериев): решений за ход ${n(L.plan)} без повтора, ${n(L.planRep)} с «Как в прошлом году»; ` +
       `ходов с >3 решениями с повтором ${p(L.plan3)} (ориентир ≤ 3 за ход)`);
+    if (r.fxLoad) {
+      const F = r.fxLoad;
+      console.log(`нагрузка планирования (валютные боты, вне критериев): решений за ход ${n(F.plan)} без повтора, ${n(F.planRep)} с «Как в прошлом году»; ` +
+        `ходов с >3 решениями с повтором ${p(F.plan3)}`);
+    }
+    if (r.fxStats) {
+      const X = r.fxStats, x = (v) => '×' + (v < 100 ? v.toFixed(1).replace('.', ',') : Math.round(v));
+      console.log(`курс (партии fxAll): рост курса за партию ${x(X.rateX)} против роста цен ${x(X.pi)}, лет с прыжком ${p(X.jumpYears)}; ` +
+        'доля валюты в сбережениях в конце: ' + Object.entries(X.share).map(([b, v]) => `${b} ${Math.round(v * 100)}%`).join(', '));
+    }
   }
   // «Должник»: медиана возраста, в котором бот сам закрыл стартовый долг (только по закрывшим), и доля партий без закрытия
   if (start === 'debtor') {
@@ -743,6 +815,11 @@ function criteria(all) {
   add(`10. уход за родителями у базовых ботов ${CARE_BAND[0] * 100}–${CARE_BAND[1] * 100}% и траты на родителей в Хронической выше, чем в Стабильной`, out10.length === 0 && order10,
     (out10.length ? 'вне коридора: ' + out10.map((c) => `${D.COUNTRIES[c].name} ${(careOf(c) * 100).toFixed(1)}%`).join(', ') + '; ' : '') +
     (order10 ? '' : 'в Хронической траты не выше, чем в Стабильной; ') + famIds.map((c) => `${c}: ${(careOf(c) * 100).toFixed(1)}%, ${fmtM(spentOf(c))}`).join(', '));
+  // 11: валюта защищает в Хронической и проигрывает вкладу в Стабильной (медианы реального капитала fxAll и saver); Сырьевая — для справки
+  const fxIds = COUNTRY_IDS.filter((c) => hasFx(c));
+  const fxv = (c) => res[c].rows.fxAll.nw, sv = (c) => res[c].rows.saver.nw;
+  add('11. fxAll богаче saver в Хронической и беднее в Стабильной', fxv('chronic') > sv('chronic') && fxv('stable') < sv('stable'),
+    fxIds.map((c) => `${c}${c === 'commodity' ? ' (справка)' : ''}: fxAll ${fmtM(fxv(c))} / saver ${fmtM(sv(c))}`).join(', '));
   return out;
 }
 
@@ -753,7 +830,8 @@ function main(o) {
   for (const c of ids) if (!D.COUNTRIES[c]) { console.error('Неизвестная страна: ' + c + ' (есть: ' + COUNTRY_IDS.join(', ') + ')'); process.exit(2); }
   const starts = o.start === 'all' ? START_IDS : [o.start];
   for (const st of starts) if (!D.STARTS[st]) { console.error('Неизвестный сценарий: ' + st + ' (есть: ' + START_IDS.join(', ') + ')'); process.exit(2); }
-  console.log(`Боты: ${Object.keys(BASE_BOTS).length} базовых + ${Object.keys(FAMILY_BOTS).length} семейных (только в странах с полной семьёй), партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
+  console.log(`Боты: ${Object.keys(BASE_BOTS).length} базовых + ${Object.keys(FAMILY_BOTS).length} семейных (только в странах с полной семьёй) + ` +
+    `${Object.keys(FX_BOTS).length} валютных («Вкладчик», только в странах с валютой), партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
   const res = {};
   for (const c of ids) {
     printCountryHead(c);
@@ -783,4 +861,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, playGame, integrity, screenCheck, runCountry, criteria, printCountry, validateCountries };
+module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, FX_BOTS, playGame, integrity, screenCheck, runCountry, criteria, printCountry, validateCountries };
