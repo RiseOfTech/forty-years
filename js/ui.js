@@ -3,9 +3,9 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v9';
+  const SAVE_KEY = 'forty-years-save-v10';
   // Состояние интерфейса ленты рядом с сохранением: открытое окно события и уведомления года (для журнала)
-  const UI_KEY = 'forty-years-ui-v9';
+  const UI_KEY = 'forty-years-ui-v10';
   const T = D.TIMELINE_TEXT, MONTHS = D.MONTHS;
 
   let S = null;
@@ -35,7 +35,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 9 ? s : null;
+      return s && s.version === 10 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -241,7 +241,7 @@
     const flows = hv.flows.map((f) => row(esc(f.label), `${f.dir > 0 ? '+' : '−'}${mon(f.amount)}/мес`, f.dir > 0 ? 'inc' : 'exp')).join('');
     const PT = D.PARENTS_TEXT, pv = hv.parents;
     const parents = pv ? row(`👵 ${PT.rowH}${pv.far ? ` <small>${esc(PT.far)}</small>` : ''}`, esc(pv.text) + (hv.parentsCost ? ` · ${mon(hv.parentsCost)}/мес` : '')) : '';
-    const parentHelp = pv && pv.help ? `<div class="fam-h">${PT.helpH}</div>${famToggle('parentHelp', pv.help)}` : '';
+    const parentHelp = parentHelpBlock(pv);
     return `
       <div class="card">
         <h2>Семья</h2>
@@ -253,6 +253,13 @@
         ${parentHelp}
         <button class="btn fam-more" data-act="household">${D.HOUSEHOLD_TEXT.more}</button>
       </div>`;
+  }
+
+  // «Помощь родителям»: переключатель (бедные и средние на шаге help) или строка «помощь не нужна» (обеспеченные)
+  function parentHelpBlock(pv) {
+    if (!pv || !(pv.help || pv.noHelp)) return '';
+    const body = pv.help ? famToggle('parentHelp', pv.help) : `<div class="sub">${esc(pv.noHelp)}</div>`;
+    return `<div class="fam-h">${D.PARENTS_TEXT.helpH}</div>${body}`;
   }
 
   // Экран «Домохозяйство» — окно поверх игры; все суммы и доли из движка (householdScreen), здесь только формат
@@ -279,7 +286,7 @@
         ${famToggle('kidSpend', h.spendToggle)}
         <div class="fam-h">${T.plansToggle}</div>
         ${famToggle('kidPlans', h.plansToggle)}
-        ${h.parents && h.parents.help ? `<div class="fam-h">${D.PARENTS_TEXT.helpH}</div>${famToggle('parentHelp', h.parents.help)}` : ''}
+        ${parentHelpBlock(h.parents)}
       </div>
       <button class="btn btn-primary btn-big" data-modal="close">${T.close}</button>`, true);
     // фокус на «Закрыть», а не на первом переключателе: иначе рамка фокуса похожа на выбранный вариант

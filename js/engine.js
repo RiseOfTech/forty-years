@@ -57,7 +57,7 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 9, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 10, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
@@ -70,6 +70,8 @@
       pending: [], params: {},
       // фаза хода ('news' | 'plan' | 'live'), месяц бегунка ленты, месяц и срок ответа событий ленты { id: { month, due } }
       phase: 'plan', cursor: 1, when: {},
+      // долг по кредитке, взятый на ленте в этом году: сумма и сумма × (12 − месяц) / 12 (для процентов за оставшиеся месяцы)
+      laneDebt: { card: 0, part: 0 },
       stats: { cardYears: 0, cardRateSum: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0,
         regimeYears: {}, realDeposit: 1, realStock: 1 },
       twin: 0, history: [], log: [], final: null,
@@ -320,9 +322,13 @@
     if (fs > 0) log(s, `Не хватило наличных и вклада — продано акций на ${money(fs)}.`, 'warn');
     return rest > 0 ? pay(s, rest) : 0;
   }
+  // Трата события: на ленте (laneMonth выставлен в resolveEvent) — как тяжёлый удар, иначе обычное правило нехватки
+  const payEvent = (s, amount) => (laneMonth != null ? payHeavy(s, amount) : pay(s, amount));
 
   function addLoan(s, name, amount, rate, years, kind) {
     const l = { id: s.nextLoanId++, name, kind, balance: round(amount), rate, years, payment: round(annuity(amount, rate, years)) };
+    // кредит ленты: в первом endYear проценты только за оставшиеся месяцы
+    if (laneMonth != null) l.month = laneMonth;
     s.loans.push(l);
     log(s, `Оформлен кредит «${name}»: ${money(amount)} под ${pct(rate)} на ${years} лет.`, 'warn');
     return l;
@@ -513,7 +519,7 @@
   }
   // Суд об опеке: одна плата, затем rand по каждому ребёнку. Возвращает, скольких детей суд оставил с игроком.
   function court(s, kids, cost) {
-    pay(s, cost);
+    payEvent(s, cost);
     let won = 0;
     kids.forEach((i) => { if (rand(s) < M.courtChance) { s.kids[i].livesWith = 'self'; won++; } });
     const last = s.household.divorces[s.household.divorces.length - 1];
@@ -682,7 +688,8 @@
       forkKid: (id) => { const f = familyFork(s); return f && f.id === id ? f.kid : -1; },
       uniChance: (i) => uniChance(s, i),
       spendMult: () => (s.household ? spendOf(s).mult : 1),
-      pay: (x) => pay(s, x),
+      // на ленте траты событий — как тяжёлый удар (наличные → вклад → акции → кредитка)
+      pay: (x) => payEvent(s, x),
       gain: (x) => { s.cash += round(x); },
       happy: (d) => { s.happiness = clamp(s.happiness + d, 0, 100); },
       loan: (name, amount, rate, years, kind) => addLoan(s, name, amount, rate, years, kind || 'consumer'),
@@ -1009,7 +1016,7 @@
   function parentsGone(s, p) {
     const P = s.parents;
     if (p.inherit > 0) { s.cash += p.inherit; addPersonal(s, p.inherit); }
-    pay(s, p.funeral);
+    payEvent(s, p.funeral);
     s.stats.parentSpent += p.funeral / s.priceIndex;
     s.happiness = clamp(s.happiness + FP.lossHappy, 0, 100);
     if (P.state === 'well') leaveWell(s, D.PARENTS_TEXT.grandmaGoneLog);
@@ -1069,6 +1076,9 @@
   }
 
   let resolving = null;   // id события, которое сейчас решается (для queueNext)
+  // месяц решения события ленты: max(месяц события, бегунок); вне ленты — null.
+  // От него зависят оплата трат (payHeavy) и проценты за оставшиеся месяцы (laneDebt, l.month)
+  let laneMonth = null;
   function resolveEvent(s, index, id) {
     const pid = pendingId(s, id);
     if (pid == null) return null;
@@ -1078,10 +1088,17 @@
     const c = list[index];
     if (!c || c.disabled) return null;
     const cardBefore = s.card;
+    const w = s.when[e.id];
     resolving = e.id;
+    laneMonth = s.phase === 'live' ? Math.max(w ? w.month : s.cursor, s.cursor) : null;
+    const month = laneMonth;
     let result;
-    try { result = c.run(s, g, p) || ''; } finally { resolving = null; }
+    try { result = c.run(s, g, p) || ''; } finally { resolving = null; laneMonth = null; }
     const toCard = s.card - cardBefore;
+    if (month != null && toCard > 0) {
+      s.laneDebt.card += toCard;
+      s.laneDebt.part += toCard * (12 - month) / 12;
+    }
     if (toCard > 0 && !/кредитк/.test(result)) result += ` Денег не хватило — ${money(toCard)} ушло в долг по кредитке.`;
     if (!s.used.includes(e.id)) s.used.push(e.id);
     s.pending.splice(s.pending.indexOf(e.id), 1);
@@ -1284,6 +1301,7 @@
     parentHelp(s, level) {
       if (!familyFull(s) || !s.parents) return fail(F.fullOnly);
       if (!has(FP.help, level)) return fail('Нет такого уровня');
+      if (s.parents.wealth === 'rich') return fail(D.PARENTS_TEXT.noHelpFail);
       s.parents.help = level;
       return ok(`Помощь родителям: ${FP.help[level].name.toLowerCase()}`);
     },
@@ -1348,7 +1366,9 @@
     // кредиты
     let loanInterest = 0;
     s.loans.forEach((l) => {
-      const int = l.balance * l.rate;
+      // кредит, оформленный на ленте в месяц l.month, — проценты за оставшиеся месяцы, платёж прежний
+      const int = l.balance * l.rate * (l.month ? (12 - l.month) / 12 : 1);
+      delete l.month;
       const p = Math.min(l.payment, l.balance + int);
       l.balance = round(l.balance + int - p);
       loanInterest += int;
@@ -1360,8 +1380,16 @@
 
     // кредитка
     const cardRate = m.keyRate + C.cardSpread;
-    const cardInt = round(s.card * cardRate);
-    if (s.card > 0) { s.stats.cardYears++; s.stats.cardRateSum += cardRate; rep.notes.push(`Проценты по кредитке: ${money(cardInt)} (${pct(cardRate)} годовых).`); }
+    // долг, взятый на ленте в этом году, — за оставшиеся месяцы (laneDebt.part — его «взвешенная» часть)
+    const LD = s.laneDebt;
+    const lane = Math.min(s.card, LD.card);
+    const lanePart = LD.card > 0 ? LD.part * lane / LD.card : 0;
+    const cardInt = round((s.card - lane + lanePart) * cardRate);
+    s.laneDebt = { card: 0, part: 0 };
+    if (s.card > 0) {
+      s.stats.cardYears++; s.stats.cardRateSum += cardRate;
+      rep.notes.push(`Проценты по кредитке: ${money(cardInt)} (${pct(cardRate)} годовых)${lane > 0 ? ', долг, взятый на ленте, — за оставшиеся месяцы' : ''}.`);
+    }
     // проценты, пока стартовый долг «Должника» не закрыт (в ценах старта)
     if (s.stats.startCard && s.stats.startCardFreeAge == null) s.stats.startCardInterest += cardInt / s.priceIndex;
     s.card += cardInt;
@@ -1693,7 +1721,10 @@
     let text = T.state[P.state];
     if (P.state === 'care' && P.care) text += ', ' + T.careName[P.care];
     return { state: P.state, text, care: P.state === 'care' ? P.care : null, sibling: P.state === 'care' && P.sibling,
-      far: !P.near, help: P.state === 'help' ? helpToggle(s) : null };
+      far: !P.near,
+      // переключатель помощи — только бедным и средним; обеспеченным вместо него «помощь не нужна»
+      help: P.state === 'help' && P.wealth !== 'rich' ? helpToggle(s) : null,
+      noHelp: P.state === 'help' && P.wealth === 'rich' ? T.noHelp : null };
   }
   // Пометка статьи «Родители»: уровень помощи или вид ухода, помощь брата или сестры
   function parentsNote(s) {
