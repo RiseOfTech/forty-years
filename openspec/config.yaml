@@ -20,8 +20,8 @@ context: |
 
 rules:
   tasks:
-    - Include a task to run `node tools/balance-sim.js` (extend bots if needed) and record results in SPEC.md
-    - Include a task to update SPEC.md to match the change
+    - Include a task to run `node tools/balance-sim.js` (extend bots if needed) and record results and notable shifts in BALANCE.md
+    - Include a task to update the relevant specs; update SPEC.md only if the overview (goals, loop, countries, interface summary) changes
     - Bump the localStorage save version when the state shape changes
 
 # Project context (optional)
