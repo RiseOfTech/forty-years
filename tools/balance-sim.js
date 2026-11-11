@@ -166,10 +166,22 @@ function validateCountries() {
   return errs;
 }
 
+// Долг ленты: суммы конечные, 0 ≤ part ≤ card (проверяется и перед endYear)
+function laneDebtCheck(s) {
+  const L = s.laneDebt;
+  if (!L || !Number.isFinite(L.card) || !Number.isFinite(L.part) || L.part < 0 || L.part > L.card + 1e-6) return 'laneDebt=' + JSON.stringify(L);
+  return null;
+}
+
 // Проверка целостности после каждого года
 function integrity(s) {
   for (const k of ['cash', 'deposit', 'stocks', 'card', 'salary', 'happiness', 'priceIndex']) if (!Number.isFinite(s[k])) return k + '=' + s[k];
   for (const l of s.loans) if (!Number.isFinite(l.balance)) return 'loan «' + l.name + '»=' + l.balance;
+  // после endYear долг ленты обнулён, у кредитов нет месяца ленты
+  const ld = laneDebtCheck(s);
+  if (ld) return ld;
+  if (s.laneDebt.card !== 0 || s.laneDebt.part !== 0) return 'laneDebt не обнулён: ' + JSON.stringify(s.laneDebt);
+  for (const l of s.loans) if (l.month != null) return 'loan «' + l.name + '».month=' + l.month;
   if (s.home && !Number.isFinite(s.home.value)) return 'home=' + s.home.value;
   if (s.partner && !Number.isFinite(s.partner.salary)) return 'partner.salary=' + s.partner.salary;
   // полная семья: потоки домохозяйства и шансы детей
@@ -445,6 +457,8 @@ function playGame(botName, country, start, seed) {
     if (dec >= 3) ctx.load.dec3++;
     if (now >= 2) ctx.load.now2++;
     if (s.pending.length) fail(age, `очередь не пуста перед endYear: ${s.pending.join(', ')}`);
+    const ld = laneDebtCheck(s);
+    if (ld) fail(age, ld);
     if (!E.endYear(s)) throw new Error(`${where}/возраст ${age}: endYear вернул null`);
     const b = integrity(s);
     if (b) throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${b}`);
