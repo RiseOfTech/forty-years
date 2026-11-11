@@ -3,9 +3,9 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v8';
+  const SAVE_KEY = 'forty-years-save-v9';
   // Состояние интерфейса ленты рядом с сохранением: открытое окно события и уведомления года (для журнала)
-  const UI_KEY = 'forty-years-ui-v8';
+  const UI_KEY = 'forty-years-ui-v9';
   const T = D.TIMELINE_TEXT, MONTHS = D.MONTHS;
 
   let S = null;
@@ -35,7 +35,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 8 ? s : null;
+      return s && s.version === 9 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -239,14 +239,18 @@
     const nanny = hv.nanny ? row('🧑‍🍼 Няня', `${mon(hv.nanny)}/мес`) : '';
     const grown = hv.grown ? row('🧑 Взрослые дети', String(hv.grown)) : '';
     const flows = hv.flows.map((f) => row(esc(f.label), `${f.dir > 0 ? '+' : '−'}${mon(f.amount)}/мес`, f.dir > 0 ? 'inc' : 'exp')).join('');
+    const PT = D.PARENTS_TEXT, pv = hv.parents;
+    const parents = pv ? row(`👵 ${PT.rowH}${pv.far ? ` <small>${esc(PT.far)}</small>` : ''}`, esc(pv.text) + (hv.parentsCost ? ` · ${mon(hv.parentsCost)}/мес` : '')) : '';
+    const parentHelp = pv && pv.help ? `<div class="fam-h">${PT.helpH}</div>${famToggle('parentHelp', pv.help)}` : '';
     return `
       <div class="card">
         <h2>Семья</h2>
-        <div class="rows">${partner}${mood}${kids}${apart}${nanny}${grown}${flows}</div>
+        <div class="rows">${partner}${mood}${kids}${apart}${nanny}${grown}${parents}${flows}</div>
         <div class="fam-h">Траты на детей</div>
         ${famToggle('kidSpend', hv.spend)}
         <div class="fam-h">Планы на детей</div>
         ${famToggle('kidPlans', hv.plans)}
+        ${parentHelp}
         <button class="btn fam-more" data-act="household">${D.HOUSEHOLD_TEXT.more}</button>
       </div>`;
   }
@@ -263,7 +267,7 @@
     const income = h.income.rows.map((r) => line(r, 'inc')).join('');
     const spend = h.spend.rows.map((r) => line(r, 'exp', true) + r.sub.map((x) => line(x, 'hh-sub')).join('')).join('');
     openModal(`
-      <div class="ev-age">${[h.head.who, h.head.apart ? D.MARRIAGE_TEXT.apart(h.head.apart) : '', h.head.mood || '', `${h.head.age} ${D.fmt.yearsWord(h.head.age)}`].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="ev-age">${[h.head.who, h.head.apart ? D.MARRIAGE_TEXT.apart(h.head.apart) : '', h.head.mood || '', h.head.parents || '', `${h.head.age} ${D.fmt.yearsWord(h.head.age)}`].filter(Boolean).map(esc).join(' · ')}</div>
       <h2>${T.title}</h2>
       <div class="hh">
         <div class="hh-h"><span>${T.incomeH}</span><b>${money(h.income.month)} <small>${T.perMonth}</small></b></div>
@@ -275,6 +279,7 @@
         ${famToggle('kidSpend', h.spendToggle)}
         <div class="fam-h">${T.plansToggle}</div>
         ${famToggle('kidPlans', h.plansToggle)}
+        ${h.parents && h.parents.help ? `<div class="fam-h">${D.PARENTS_TEXT.helpH}</div>${famToggle('parentHelp', h.parents.help)}` : ''}
       </div>
       <button class="btn btn-primary btn-big" data-modal="close">${T.close}</button>`, true);
     // фокус на «Закрыть», а не на первом переключателе: иначе рамка фокуса похожа на выбранный вариант
@@ -300,6 +305,7 @@
           ${line('ДМС', b.insurance, '−')}
           ${line(D.HEALTH_TEXT.rows.life, b.life, '−')}
           ${line(D.HEALTH_TEXT.rows.borrower, b.borrower, '−')}
+          ${line(D.PARENTS_TEXT.rowH, b.parents, '−')}
           ${line(`Платежи по кредитам ${q('annuity')}`, b.loans, '−')}
         </div>
         <div class="total ${b.balance >= 0 ? 'pos' : 'neg'}">
@@ -856,7 +862,7 @@
         break;
       case 'glossary': showGlossary(b.dataset.term); break;
       case 'lifestyle': doAct('lifestyle', +b.dataset.i); break;
-      case 'kidSpend': case 'kidPlans': doAct(act, b.dataset.id); break;
+      case 'kidSpend': case 'kidPlans': case 'parentHelp': doAct(act, b.dataset.id); break;
       case 'household': showHousehold(); break;
       case 'fill': ui.amount = String(Math.floor(S.cash * +b.dataset.frac)); render(); break;
       case 'fillCushion': {
@@ -932,9 +938,9 @@
     showEventResult(r);
   });
 
-  // Переключатели семьи на экране «Домохозяйство»: окно вне #app, поэтому свой обработчик только для двух действий
+  // Переключатели семьи на экране «Домохозяйство»: окно вне #app, поэтому свой обработчик только для трёх действий
   modal.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-act="kidSpend"], [data-act="kidPlans"]');
+    const b = e.target.closest('[data-act="kidSpend"], [data-act="kidPlans"], [data-act="parentHelp"]');
     if (!b || b.disabled) return;
     doAct(b.dataset.act, b.dataset.id);
     showHousehold(true);
