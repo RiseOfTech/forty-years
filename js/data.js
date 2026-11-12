@@ -73,6 +73,12 @@
     // Твёрдая валюта (условный доллар) в странах с COUNTRIES[].fx: курс на старте (₽ за 1 $) и мировая инфляция года
     // worldInf + N(0, worldInfSd) в пределах [worldInfMin, worldInfMax]. Параметры курса по странам — в COUNTRIES[].fx.
     fx: { startRate: 100, worldInf: 0.02, worldInfSd: 0.005, worldInfMin: 0, worldInfMax: 0.05 },
+    // Фиксированный доход (уровень «Вкладчик», все страны). Ставки года — из ключевой ставки и ставки вклада, без случайных чисел:
+    // фонд ликвидности = ключевая − fundFee (не ниже minRate); срочный вклад = ставка вклада + termPremium[срок];
+    // облигации: доходность срока n = L + (ключевая − L) · w(n) + slope · min(n, 10) / 10 (не ниже minYield),
+    // w(n) = (1 − e^(−n/tau)) / (n/tau), L — долгосрочная ставка страны (COUNTRIES[].bonds.longRate).
+    // termPremium[3] подобран в add-bonds-and-funds: при +2 п.п. срочный вклад в «Обычной» догонял индекс акций (BALANCE.md)
+    fixed: { fundFee: 0.0075, minRate: 0.001, termPremium: { 1: 0.01, 3: 0.015 }, bondTerms: [1, 3, 5, 10], tau: 3, slope: 0.01, minYield: 0.002 },
     // Семья в режиме 'full'. Суммы — в ценах старта, умножаются на индекс цен. Числа — ориентиры для баланса.
     family: {
       // уровень трат на детей: mult — множитель расходов по этапам, gain — прирост шансов ребёнка в год, happy — к цели счастья
@@ -287,6 +293,8 @@
     classic: {
       id: 'classic', name: 'Обычная (как в первой версии)', motif: '', risk: 1, classic: true, family: 'v1',
       traits: ['Инфляция около 6%', 'Кризис примерно раз в 10 лет', 'После кризиса рынок отскакивает'],
+      // облигации: longRate — долгосрочная ставка, к которой тянется длинный конец кривой доходности (см. CONFIG.fixed)
+      bonds: { longRate: 0.075 },
     },
     stable: {
       id: 'stable', name: 'Стабильная', motif: 'по мотивам Европы', risk: 1, family: 'full',
@@ -314,6 +322,7 @@
       // валюта: spread — спред банка (половина при покупке, половина при продаже), sd — шум реального отклонения курса за год,
       // revert — доля отклонения, которая уходит за год, jumps — прыжок курса при входе в режим, [мин, макс] доли
       fx: { spread: 0.01, sd: 0.04, revert: 0.3, jumps: { recession: [0.03, 0.10] } },
+      bonds: { longRate: 0.03 },
     },
     commodity: {
       id: 'commodity', name: 'Сырьевая', motif: 'по мотивам России', risk: 2, family: 'full',
@@ -333,6 +342,7 @@
       health: { mortality: 1.6, survivor: 0.1, borrowerInsurance: true },
       parents: { need: 1.0 },
       fx: { spread: 0.02, sd: 0.08, revert: 0.3, jumps: { fxCrisis: [0.40, 0.80], recession: [0.05, 0.15] } },
+      bonds: { longRate: 0.11 },
     },
     chronic: {
       id: 'chronic', name: 'Хроническая инфляция', motif: 'по мотивам Турции и Аргентины', risk: 3, family: 'full',
@@ -352,6 +362,8 @@
       health: { mortality: 1.3, survivor: 0.08, borrowerInsurance: false },
       parents: { need: 1.3 },
       fx: { spread: 0.03, sd: 0.08, revert: 0.25, jumps: { fxCrisis: [0.50, 1.00], hyper: [0.20, 0.50], recession: [0.05, 0.15] } },
+      // подобрано в add-bonds-and-funds: при 25% облигации обгоняли валюту и жильё (критерий 12, BALANCE.md)
+      bonds: { longRate: 0.18 },
     },
   };
 
@@ -434,12 +446,13 @@
   // Уровень открывает инструменты, экономику не меняет. available — можно ли выбрать сейчас.
   const DIFFICULTIES = [
     { id: 'novice', name: 'Новичок', level: 1, available: true, desc: 'Вклад, индекс акций, кредиты, квартира и карьера — как в первой версии' },
-    { id: 'depositor', name: 'Вкладчик', level: 2, available: true, desc: 'Как «Новичок» плюс валютный счёт: доллар со спредом банка' },
+    { id: 'depositor', name: 'Вкладчик', level: 2, available: true, desc: 'Как «Новичок» плюс фонд ликвидности, срочные вклады, гособлигации и валютный счёт' },
     { id: 'investor', name: 'Инвестор', level: 3, available: false, desc: 'Зарубежный брокер, отдельные акции, заморозки' },
     { id: 'expert', name: 'Эксперт', level: 4, available: false, desc: 'Стройка, сдача квартиры в аренду, крипта' },
   ];
   // Минимальный уровень действия: { <действие>: <уровень> }. Нет в списке — уровень 1 («Новичок»).
-  const ACTION_LEVELS = { repeatPlan: 1, buyFx: 2, sellFx: 2 };
+  const ACTION_LEVELS = { repeatPlan: 1, buyFx: 2, sellFx: 2,
+    buyFund: 2, sellFund: 2, openTerm: 2, closeTerm: 2, termRenew: 2, buyBond: 2, sellBond: 2 };
 
   // ---------- Портфель ----------
   // Группы панели «Портфель» по порядку; «Долги» (кредитка и кредиты) строит сводка движка
@@ -451,8 +464,12 @@
   // when: 'home' — строка только при своей квартире, 'fx' — только в стране с валютой. Следующие change этапа 3 добавляют строки сюда.
   const INSTRUMENTS = {
     cash:    { group: 'hand',    name: 'Наличные',     icon: '💵', term: null,       level: 1, actions: [] },
+    fund:    { group: 'hand',    name: 'Фонд ликвидности', icon: '💧', term: 'fund', level: 2, actions: ['buyFund', 'sellFund'] },
     deposit: { group: 'protect', name: 'Вклад',        icon: '🏦', term: 'deposit',  level: 1, actions: ['deposit', 'withdraw'] },
     fx:      { group: 'protect', name: 'Валютный счёт', icon: '💱', term: 'fx',      level: 2, actions: ['buyFx', 'sellFx'], when: 'fx' },
+    // срочные вклады и облигации — одна строка на инструмент; termDeal / bondDeal — действия интерфейса (окно сделки)
+    terms:   { group: 'protect', name: 'Срочные вклады', icon: '🔒', term: 'termDeposit', level: 2, actions: ['termDeal'] },
+    bonds:   { group: 'protect', name: 'Облигации',    icon: '📜', term: 'bonds',    level: 2, actions: ['bondDeal'] },
     stocks:  { group: 'growth',  name: 'Индекс акций', icon: '📈', term: 'stocks',   level: 1, actions: ['buyStocks', 'sellStocks'] },
     home:    { group: 'growth',  name: 'Квартира',     icon: '🏠', term: 'mortgage', level: 1, actions: [], when: 'home' },
   };
@@ -460,9 +477,13 @@
     title: 'Портфель', year: 'за год', all: 'всего', amount: 'Сумма, ₽', cash: 'Наличных',
     assets: 'активы', debts: 'долги', noDebt: 'Долгов нет', card: 'Кредитка', cardIcon: '💳', loanIcon: '🧾',
     live: 'Год идёт: только просмотр',
-    actions: { deposit: 'положить', withdraw: 'снять', buyFx: 'купить', sellFx: 'продать', buyStocks: 'купить', sellStocks: 'продать', payCard: 'погасить', prepay: 'погасить' },
+    actions: { deposit: 'положить', withdraw: 'снять', buyFx: 'купить', sellFx: 'продать', buyStocks: 'купить', sellStocks: 'продать', payCard: 'погасить', prepay: 'погасить',
+      buyFund: 'положить', sellFund: 'забрать', termDeal: 'открыть', bondDeal: 'купить' },
     hints: { prepay: 'Погасить досрочно суммой из поля «Сумма» в «Портфеле»', payCard: 'Погасить кредитку суммой из поля «Сумма»',
-      buyFx: 'Купить доллары на сумму из поля «Сумма» по курсу банка', sellFx: 'Продать доллары на сумму из поля «Сумма» по курсу банка' },
+      buyFx: 'Купить доллары на сумму из поля «Сумма» по курсу банка', sellFx: 'Продать доллары на сумму из поля «Сумма» по курсу банка',
+      buyFund: 'Положить в фонд сумму из поля «Сумма»', sellFund: 'Забрать из фонда сумму из поля «Сумма»',
+      termDeal: 'Окно срочных вкладов: открыть вклад на сумму из поля «Сумма», закрыть досрочно, продление',
+      bondDeal: 'Окно облигаций: купить выпуск на сумму из поля «Сумма» или продать выпуск' },
     notes: { cash: '0%', stocks: 'индекс', home: 'своя', loan: (rate, payment) => `${fmt.pct(rate)}, ${fmt.money(payment)}/год`,
       fx: (units, rate) => `${fmtUsd(units)} · 1 $ = ${fmtRate(rate)}` },
     // «Как в прошлом году»: кнопка, подсказка со списком шагов, отказы и подписи выполненного
@@ -471,8 +492,80 @@
     repeatNone: 'В прошлом году переводов не было',
     repeatUsed: 'Уже повторено в этом году',
     repeatNothing: 'Сейчас ни один из прошлогодних переводов невозможен',
-    moves: { payCard: 'погасить кредитку', deposit: 'на вклад', buyFx: 'купить валюту', buyStocks: 'купить индекс' },
-    moveDone: { payCard: 'по кредитке', deposit: 'на вклад', buyFx: 'в валюту', buyStocks: 'в индекс' },
+    // подпись перевода с аргументами после суммы (opt: срок, продление) — функция
+    moves: { payCard: 'погасить кредитку', deposit: 'на вклад', buyFx: 'купить валюту', buyStocks: 'купить индекс',
+      buyFund: 'в фонд', openTerm: (t) => `срочный вклад на ${t} ${yearsWord(t)}`, buyBond: (t) => `облигации на ${t} ${yearsWord(t)}` },
+    moveDone: { payCard: 'по кредитке', deposit: 'на вклад', buyFx: 'в валюту', buyStocks: 'в индекс',
+      buyFund: 'в фонд', openTerm: (t) => `на срочный вклад (${t} ${yearsWord(t)})`, buyBond: (t) => `в облигации (${t} ${yearsWord(t)})` },
+  };
+
+  // ---------- Фиксированный доход ----------
+  // Фонд ликвидности, срочные вклады и облигации (уровень «Вкладчик»): пометки строк панели, окно сделки, действия, журнал, урок
+  const plural = (n, one, few, many) => { const a = n % 100, b = n % 10; return a >= 11 && a <= 14 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many; };
+  const termWord = (t) => `${t} ${yearsWord(t)}`;
+  const FIXED_TEXT = {
+    // пометки строк панели: открытые вклады и выпуски или (без них) лучшее предложение года
+    notes: {
+      terms: (n, rate) => `${n} ${plural(n, 'вклад', 'вклада', 'вкладов')} · ${n > 1 ? 'до ' : ''}${pct(rate)}`,
+      bonds: (n, coupon) => `${n} ${plural(n, 'выпуск', 'выпуска', 'выпусков')} · купон ${n > 1 ? 'до ' : ''}${pct(coupon)}`,
+      best: (t, rate) => `${termWord(t)}: ${pct(rate)}`,
+    },
+    // окно сделки
+    deal: {
+      terms: { title: 'Срочный вклад', icon: '🔒', intro: 'Ставка фиксируется на весь срок. Досрочно можно закрыть, но проценты текущего срока сгорят.',
+        lotsH: 'Открытые вклады', noLots: 'Открытых вкладов нет', confirm: 'Открыть вклад' },
+      bonds: { title: 'Гособлигации', icon: '📜', intro: 'Купон фиксирован до погашения. Если ставки вырастут, цена выпуска упадёт, если упадут — вырастет. Держать до погашения — вернётся весь номинал.',
+        lotsH: 'Выпуски', noLots: 'Выпусков нет', confirm: 'Купить облигации' },
+      termH: 'Срок',
+      amount: (x) => `Сумма из поля «Сумма» панели: ${money(x)}`,
+      noAmount: 'Введи сумму в поле «Сумма» панели «Портфель»',
+      renewOn: 'Продлевать в конце срока', renewOff: 'Вернуть в наличные в конце срока',
+      termPreview: (a, t, total, renew) => `Через ${termWord(t)} на вкладе ≈ ${money(total)}, если не закрывать. ${renew ? 'Потом вклад продлится по ставке того года.' : 'Потом деньги вернутся в наличные.'}`,
+      bondPreview: (a, t, coupon) => `Купон ${money(coupon)} в год в наличные, номинал ${money(a)} вернётся в конце ${t}-го года.`,
+      termLot: (value, rate, endAge) => `${money(value)} · ${pct(rate)} · срок до ${endAge} ${yearsWord(endAge)}`,
+      bondLot: (face, coupon, endAge) => `номинал ${money(face)} · купон ${pct(coupon)} · погашение в ${endAge} ${yearsWord(endAge)}`,
+      bondValue: (value, gain) => `стоит ${money(value)} (прибыль ${gain > 0 ? '+' : ''}${money(gain)})`,
+      close: (burn) => `закрыть досрочно (сгорит ${money(burn)})`,
+      renew: (on) => (on ? 'продление: да' : 'продление: нет'),
+      sell: (value) => `продать за ${money(value)}`,
+      ended: 'срок вышел, продлится в начале года',
+      live: 'Год идёт: сделки откроются в следующем году',
+      done: 'Закрыть',
+    },
+    // строка ставок в «Экономике»
+    rates: (fund, y1, y10) => `Фонд ${pct(fund)} · Облигации: 1 год ${pct(y1)}, 10 лет ${pct(y10)}`,
+    ratesH: 'Ставки',
+    // действия
+    fundIn: (a) => `В фонд ликвидности: ${money(a)}`,
+    fundOut: (a) => `Из фонда ликвидности: ${money(a)}`,
+    fundEmpty: 'В фонде пусто',
+    noTerm: 'Нет такого срока',
+    noDeposit: 'Вклад не найден',
+    noBond: 'Выпуск не найден',
+    opened: (a, t, rate) => `Срочный вклад: ${money(a)} на ${termWord(t)} под ${pct(rate)}`,
+    closed: (base, burn) => `Вклад закрыт досрочно: ${money(base)} в наличные, сгорело процентов ${money(burn)}`,
+    renewSet: (on) => (on ? 'Вклад продлится в конце срока' : 'В конце срока деньги вернутся в наличные'),
+    bought: (a, t, coupon) => `Облигации на ${termWord(t)}: ${money(a)}, купон ${pct(coupon)}`,
+    sold: (v, gain) => `Выпуск продан за ${money(v)} (${gain >= 0 ? 'прибыль' : 'убыток'} ${money(Math.abs(gain))})`,
+    // журнал
+    renewLog: (value, t, rate) => `Срочный вклад ${money(value)} продлён на ${termWord(t)} под ${pct(rate)}.`,
+    returnLog: (value) => `Срок вклада вышел: ${money(value)} вернулись в наличные.`,
+    maturedLog: (face, coupon) => `Облигации погашены: номинал ${money(face)} и последний купон ${money(coupon)} пришли в наличные.`,
+    shortLog: {
+      fund: (x) => `Не хватило наличных — взято из фонда ликвидности ${money(x)}.`,
+      terms: (x, burn) => `Не хватило денег — срочный вклад закрыт досрочно на ${money(x)}${burn >= 1 ? `, сгорело процентов ${money(burn)}` : ''}.`,
+      bonds: (x) => `Не хватило денег — продано облигаций на ${money(x)}.`,
+    },
+    // итоги года
+    report: { fund: 'Проценты фонда ликвидности', terms: 'Проценты срочных вкладов', coupons: 'Купоны облигаций', bonds: 'Облигации: изменение цены' },
+    // урок финала (в ценах старта): купоны и проценты срочных вкладов, результат продаж облигаций до погашения, сгоревшие проценты
+    lesson: (x) => {
+      let t = `Купоны облигаций и проценты срочных вкладов за партию — ${money(x.coupons + x.termInterest)} (в ценах старта).`;
+      if (x.bondSold >= 1) t += ` Продажа облигаций до погашения дала прибыль ${money(x.bondSold)}: к моменту продажи выпуски стоили дороже, чем при покупке. Цена облигации растёт, когда ставки падают, и подтягивается к номиналу ближе к погашению; длинные облигации выигрывают от падения ставок сильнее всего.`;
+      else if (x.bondSold <= -1) t += ` Продажа облигаций до погашения принесла убыток ${money(-x.bondSold)}: ставки выросли, и цена выпусков упала. Это процентный риск; если держать выпуск до погашения, номинал возвращается целиком.`;
+      if (x.termLost >= 1) t += ` При досрочном закрытии срочных вкладов сгорело ${money(x.termLost)} процентов.`;
+      return t + ' Зафиксировать высокую ставку надолго выгодно, когда ставки на пике, а фиксированный купон проигрывает, если инфляция долго растёт.';
+    },
   };
 
   // ---------- Валюта ----------
@@ -580,7 +673,7 @@
     {
       id: 'layoff', due: 0, forced: true, icon: '📦', title: 'Сокращение',
       text: (s, g) => {
-        const months = s.macro ? Math.floor((s.cash + s.deposit + g.value('fx')) / Math.max(1, g.monthSpend())) : 0;
+        const months = s.macro ? Math.floor((s.cash + g.value('fund') + s.deposit + g.value('fx')) / Math.max(1, g.monthSpend())) : 0;
         return `Компания сокращает штат, и ты в списке. Твоих сбережений хватит примерно на ${months} мес. жизни.`;
       },
       choices: () => [
@@ -608,9 +701,10 @@
         } },
         { label: 'Банкротство', note: 'Долги спишут, но заберут все сбережения и акции; кредиты не дадут 5 лет', run: (s, g) => {
           const debt = s.card + s.loans.filter((l) => l.kind !== 'mortgage').reduce((a, l) => a + l.balance, 0);
-          const fx = g.value('fx');
-          const seized = s.cash + s.deposit + fx + s.stocks;
-          s.cash = 0; g.take('deposit', s.deposit); g.take('fx', fx); g.take('stocks', s.stocks); s.card = 0;
+          // изымается всё финансовое: наличные, фонд, вклад, валюта, срочные вклады, облигации, акции (на «Новичке» новых позиций нет)
+          const fx = g.value('fx'), fund = g.value('fund'), terms = g.value('terms'), bonds = g.value('bonds');
+          const seized = s.cash + fund + s.deposit + fx + terms + bonds + s.stocks;
+          s.cash = 0; g.take('fund', fund); g.take('deposit', s.deposit); g.take('fx', fx); g.take('terms', terms); g.take('bonds', bonds); g.take('stocks', s.stocks); s.card = 0;
           if (s.stats.startCard && s.stats.startCardFreeAge == null) s.stats.startCardLost = true;   // стартовый долг «Должника» закрыт не сам
           s.loans = s.loans.filter((l) => l.kind === 'mortgage');
           s.flags.bankruptYear = s.year; s.stats.bankrupt = (s.stats.bankrupt || 0) + 1; g.happy(-15);
@@ -1416,6 +1510,9 @@
     { id: 'cost', term: 'Цена покупки и прибыль', text: 'Цена покупки — сколько денег вложено в позицию. Прибыль — разница между тем, сколько позиция стоит сейчас, и ценой покупки. Если продать часть, цена покупки уменьшается на ту же долю (по средней цене). «За год» — что принёс рынок с прошлого хода: проценты, рост или падение акций и квартиры. Прибыль считается в рублях этого года, без поправки на инфляцию: реальный капитал — в карточке «Капитал».' },
     { id: 'fx', term: 'Валютный счёт и курс', text: 'Счёт в твёрдой валюте (в игре — условный доллар). Курс — сколько рублей стоит 1 $. Он растёт примерно на разницу между местной и мировой инфляцией, а при входе в кризис может подскочить на десятки процентов. Поэтому в стране с высокой инфляцией доллар защищает сбережения. Процентов на счёте нет: в стабильной стране, где инфляция низкая, а вклад приносит процент, доллар обычно проигрывает вкладу.' },
     { id: 'spread', term: 'Спред', text: 'Разница между курсом, по которому банк продаёт валюту, и курсом, по которому покупает. Это плата за каждый обмен: купить доллары и сразу продать — значит потерять спред (в игре 1–3% в зависимости от страны). Частые обмены «туда-обратно» съедают деньги.' },
+    { id: 'fund', term: 'Фонд ликвидности', text: '«Умные наличные»: фонд, который вкладывает деньги в самые короткие и надёжные долги. Ставка — около ключевой (в игре ключевая − 0,75 п.п.), обычно выше, чем у вклада до востребования, а забрать деньги можно в любой момент без потерь. Хорошее место для подушки безопасности.' },
+    { id: 'termDeposit', term: 'Срочный вклад', text: 'Вклад на срок (в игре 1 или 3 года): ставка выше обычной и зафиксирована на весь срок, даже если ключевая ставка потом упадёт. Цена — доступ к деньгам: если закрыть вклад досрочно, проценты текущего срока сгорают. В конце срока вклад продлевается по новой ставке или возвращается в наличные.' },
+    { id: 'bonds', term: 'Облигации и процентный риск', text: 'Облигация — долг государства: каждый год приходит купон (фиксированный процент от номинала), а в конце срока возвращается номинал. Если ставки в стране выросли, новые облигации платят больше, и старые с низким купоном дешевеют; если ставки упали — дорожают. Это процентный риск, и он тем сильнее, чем длиннее срок. Поэтому длинные облигации выгодно покупать на пике ставок: купон зафиксирован надолго, а когда ставки снизятся, цена ещё и вырастет. Держать до погашения — номинал вернётся полностью.' },
     { id: 'diversification', term: 'Диверсификация', text: '«Не клади все яйца в одну корзину». Чем больше разных активов, тем меньше вред от провала одного из них. Индексный фонд — уже диверсифицированный портфель.' },
     { id: 'compound', term: 'Сложный процент', text: 'Проценты начисляются и на проценты. 100 тыс под 7% в год через 10 лет станут ~197 тыс, через 30 лет ~761 тыс, через 40 лет ~1,5 млн. Время — главный ингредиент.' },
     { id: 'cushion', term: 'Подушка безопасности', text: 'Запас на 3–6 месяцев расходов на вкладе или счёте. Нужна на случай потери работы, болезни или поломки, чтобы не влезать в долги.' },
@@ -1436,5 +1533,5 @@
     { id: 'happiness', term: 'Счастье (в игре)', text: 'Растёт от комфорта, семьи, своего жилья и спокойствия за деньги. Падает от долгов и стресса. Цель игры — не только капитал, но и хорошая жизнь.' },
   ];
 
-  root.GameData = { CONFIG, LIFESTYLES, EVENTS, MONTHS, TIMELINE_TEXT, SCAM_SECONDS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, PORTFOLIO_GROUPS, INSTRUMENTS, PORTFOLIO_TEXT, CURRENCY_TEXT, FAMILY_TEXT, HOUSEHOLD_TEXT, MARRIAGE_TEXT, HEALTH_TEXT, PARENTS_TEXT, fmt };
+  root.GameData = { CONFIG, LIFESTYLES, EVENTS, MONTHS, TIMELINE_TEXT, SCAM_SECONDS, GLOSSARY, REGIMES, BAD_REGIMES, COUNTRIES, STARTS, DIFFICULTIES, ACTION_LEVELS, PORTFOLIO_GROUPS, INSTRUMENTS, PORTFOLIO_TEXT, CURRENCY_TEXT, FIXED_TEXT, FAMILY_TEXT, HOUSEHOLD_TEXT, MARRIAGE_TEXT, HEALTH_TEXT, PARENTS_TEXT, fmt };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

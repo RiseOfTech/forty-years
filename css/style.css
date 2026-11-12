@@ -204,6 +204,13 @@ h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .pf-acts { display: flex; gap: 4px; justify-content: flex-end; }
 .pf-acts .mini { margin-left: 0; padding: 3px 8px; font-size: 12.5px; }
 .pf-empty { grid-template-columns: 1fr; color: var(--muted); font-size: 13.5px; }
+/* Окно сделки (срочный вклад, облигации): сроки, итог, вклады и выпуски с кнопками */
+.deal-terms .ls { flex: 1 1 110px; }
+.deal-terms .ls b, .deal-renew .ls b { white-space: normal; }
+.deal-preview { margin: 8px 0 12px; color: var(--ink); }
+.deal-lots { margin-bottom: 14px; }
+.deal-lot { grid-template-columns: minmax(0, 1fr); }
+.deal-lot .pf-acts { justify-content: flex-start; flex-wrap: wrap; }
 
 /* ---------- Поле суммы ---------- */
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }

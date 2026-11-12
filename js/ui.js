@@ -3,10 +3,11 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v12';
-  // Состояние интерфейса рядом с сохранением: открытое окно события, уведомления года (для журнала), панель «Портфель»
-  const UI_KEY = 'forty-years-ui-v12';
-  const PT = D.PORTFOLIO_TEXT;
+  const SAVE_KEY = 'forty-years-save-v13';
+  // Состояние интерфейса рядом с сохранением: открытое окно события, уведомления года (для журнала), панель «Портфель».
+  // Окно сделки (срочный вклад, облигации) сюда не пишется: после перезагрузки его нет.
+  const UI_KEY = 'forty-years-ui-v13';
+  const PT = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT;
   // Панель «Портфель» новой партии: раскрыта, все группы раскрыты
   const panelDefault = () => ({ open: true, closed: {} });
   const T = D.TIMELINE_TEXT, MONTHS = D.MONTHS;
@@ -39,7 +40,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 12 ? s : null;
+      return s && s.version === 13 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -289,6 +290,48 @@
     modalCard.scrollTop = top;
   }
 
+  // Окно сделки (срочный вклад или облигации) поверх панели «Портфель». Сроки, итог, лоты и кнопки — из Engine.dealView,
+  // сумма — из поля «Сумма» панели. Выбор срока и продления — только в памяти интерфейса (deal), в сохранение не пишется.
+  let deal = null;
+  function showDeal(kind, keepScroll) {
+    if (kind) deal = { kind, term: null, renew: true };
+    if (!deal) return;
+    const v = E.dealView(S, deal.kind, { amount: num(ui.amount), term: deal.term, renew: deal.renew });
+    if (!v) return;
+    deal.term = v.term;
+    const top = keepScroll ? modalCard.scrollTop : 0;
+    const terms = v.terms.map((t) => `<button class="ls ${t.active ? 'active' : ''}" data-modal="dealTerm" data-t="${t.term}" aria-pressed="${t.active}"><b>${esc(t.label)}</b></button>`).join('');
+    const renew = v.renew ? `<div class="fam-toggle deal-renew">${[true, false].map((on) =>
+      `<button class="ls ${v.renew.on === on ? 'active' : ''}" data-modal="dealRenew" data-on="${on}" aria-pressed="${v.renew.on === on}"><b>${esc(on ? FT.deal.renewOn : FT.deal.renewOff)}</b></button>`).join('')}</div>` : '';
+    const lotBtn = (a) => `<button class="mini" data-modal="dealLot" data-act="${a.act}" data-id="${a.id}">${esc(a.label)}</button>`;
+    const lots = v.lots.length ? v.lots.map((l) => `
+        <div class="pf-row deal-lot">
+          <span class="pf-name">${esc(l.text)}${l.note ? ` <small>${esc(l.note)}</small>` : ''}</span>
+          ${l.actions.length ? `<span class="pf-acts">${l.actions.map(lotBtn).join('')}</span>` : ''}
+        </div>`).join('') : `<div class="sub">${esc(v.noLots)}</div>`;
+    openModal(`
+      <div class="ev-icon">${v.icon}</div>
+      <h2>${esc(v.title)} ${q(deal.kind === 'terms' ? 'termDeposit' : 'bonds')}</h2>
+      <p class="sub">${esc(v.intro)}</p>
+      ${v.liveText ? `<div class="sub">${esc(v.liveText)}</div>` : `
+      <div class="fam-h">${esc(v.termH)}</div>
+      <div class="fam-toggle deal-terms">${terms}</div>
+      ${renew}
+      <div class="sub">${esc(v.amountText)}</div>
+      <div class="sub deal-preview"><b>${esc(v.preview)}</b></div>
+      <button class="btn btn-primary btn-big" data-modal="dealOk" ${v.can ? '' : 'disabled'}>${esc(v.confirm)}</button>`}
+      <div class="fam-h">${esc(v.lotsH)}</div>
+      <div class="pf-rows deal-lots">${lots}</div>
+      <button class="btn btn-big" data-modal="close">${esc(v.done)}</button>`, true);
+    modalCard.querySelector('[data-modal="close"]').focus({ preventScroll: true });
+    modalCard.scrollTop = top;
+  }
+  // Действие из окна сделки: движок, тост, сохранение, перерисовка экрана под окном и самого окна (панель остаётся как была)
+  function dealAct(name, ...args) {
+    doAct(name, ...args);
+    showDeal(null, true);
+  }
+
   function renderBudget() {
     const b = E.budget(S);
     const line = (label, v, sign) => v ? row(label, `${sign}${money(v)} <small>${mon(v)}/мес</small>`, sign === '+' ? 'inc' : 'exp') : '';
@@ -449,10 +492,13 @@
     // курс доллара — с уровня «Вкладчик» в стране с валютой; текст и числа из Engine.fxView
     const fv = E.fxView(S);
     const fx = fv ? `<div class="regime fx"><span>${esc(fv.label)} ${q('fx')}</span><b>${esc(fv.rateText)}${fv.changeText ? ` <small>${esc(fv.changeText)}</small>` : ''}</b></div>` : '';
+    // ставки фонда и облигаций — с уровня «Вкладчик»; текст из Engine.ratesView
+    const rv = E.ratesView(S);
+    const rates = rv ? `<div class="regime fx"><span>${esc(rv.label)} ${q('bonds')}</span><b>${esc(rv.text)}</b></div>` : '';
     return `
       <div class="card">
         <h2>Экономика ${m.crisis ? '<span class="tag bad">кризис</span>' : ''}</h2>
-        ${regime}${fx}
+        ${regime}${fx}${rates}
         <div class="eco">
           <div><span>Ключевая ставка ${q('keyRate')}</span><b>${pct(m.keyRate)}</b></div>
           <div><span>Вклады</span><b>${pct(m.depositRate)}</b></div>
@@ -778,6 +824,10 @@
           ${rep.stockGain ? r(`Акции за год (${signed2(stockTotal)})`, signed(rep.stockGain), rep.stockGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.homeGain ? r('Квартира подорожала', signed(rep.homeGain), rep.homeGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.fxGain ? r('Валютный счёт по новому курсу', signed(rep.fxGain), rep.fxGain >= 0 ? 'inc' : 'exp') : ''}
+          ${rep.fundInt ? r(FT.report.fund, '+' + money(rep.fundInt), 'inc') : ''}
+          ${rep.termInt ? r(FT.report.terms, '+' + money(rep.termInt), 'inc') : ''}
+          ${rep.coupons ? r(FT.report.coupons, '+' + money(rep.coupons), 'inc') : ''}
+          ${rep.bondGain ? r(FT.report.bonds, signed(rep.bondGain), rep.bondGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.cardInt ? r('Проценты по кредитке', '−' + money(rep.cardInt), 'exp danger') : ''}
         </div>
         <div class="eco">
@@ -875,7 +925,8 @@
       }
       case 'liveYear': {
         const b2 = E.budget(S);
-        if (b2.balance < 0 && S.cash + S.deposit + E.fxValue(S) < -b2.balance &&
+        // наличные, фонд, вклад и валюта (Engine.liquidity) покрывают минус бюджета — предупреждения нет
+        if (b2.balance < 0 && E.liquidity(S) < -b2.balance &&
             !confirm(`Расходы больше доходов на ${money(-b2.balance)}, и сбережений не хватит — разница уйдёт в долг по кредитке. Продолжить?`)) return;
         if (!E.liveYear(S)) return;
         ui.marks = [];
@@ -902,15 +953,20 @@
       case 'household': showHousehold(); break;
       case 'fill': ui.amount = String(Math.floor(S.cash * +b.dataset.frac)); render(); break;
       case 'fillCushion': {
-        const bud = E.budget(S), target = Math.round((bud.expenses + bud.loans) / 2);
-        ui.amount = String(Math.max(0, Math.min(S.cash, target - S.deposit)));
-        render(); toast({ ok: true, msg: `Подушка на 6 месяцев: ${money(target)}. На вклад не хватает ${money(Math.max(0, target - S.deposit))}.` });
+        // подушка — по вкладу и фонду ликвидности вместе (Engine.cushion)
+        const c = E.cushion(S);
+        ui.amount = String(c.gap);
+        render(); toast({ ok: true, msg: `Подушка на 6 месяцев: ${money(c.target)}. ${c.where} не хватает ${money(c.need)}.` });
         break;
       }
       case 'fillDown': ui.down = String(Math.ceil(E.homePrice(S) * C.minDown / 1000) * 1000); render(); break;
       case 'deposit': case 'withdraw': case 'buyFx': case 'sellFx': case 'buyStocks': case 'sellStocks': case 'payCard':
+      case 'buyFund': case 'sellFund':
         if (!amount) return toast({ ok: false, msg: 'Введи сумму в поле «Сумма»' });
         doAct(act, amount); break;
+      // окно сделки поверх панели: срочный вклад или облигации
+      case 'termDeal': showDeal('terms'); break;
+      case 'bondDeal': showDeal('bonds'); break;
       case 'prepay':
         if (!amount) return toast({ ok: false, msg: 'Введи сумму в поле «Сумма» в «Портфеле»' });
         doAct('prepay', +b.dataset.id, amount); break;
@@ -959,6 +1015,15 @@
         else showNextEvent();
         break;
       case 'close': onClose(); break;
+      // окно сделки: срок, продление, подтверждение, кнопки вкладов и выпусков
+      case 'dealTerm': if (deal) { deal.term = +b.dataset.t; showDeal(null, true); } break;
+      case 'dealRenew': if (deal) { deal.renew = b.dataset.on === 'true'; showDeal(null, true); } break;
+      case 'dealOk': {
+        const v = deal && E.dealView(S, deal.kind, { amount: num(ui.amount), term: deal.term, renew: deal.renew });
+        if (v && v.can) dealAct(v.act, ...v.args);
+        break;
+      }
+      case 'dealLot': dealAct(b.dataset.act, +b.dataset.id); break;
     }
   });
 

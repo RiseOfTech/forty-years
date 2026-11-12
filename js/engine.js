@@ -64,11 +64,14 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 12, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 13, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
+      // фиксированный доход («Вкладчик»): фонд ликвидности (₽), срочные вклады { id, term, rate, base, value, cost, ends, renew }
+      // и выпуски облигаций { id, term, coupon, face, value, cost, ends }; ends — год последней выплаты
+      fund: 0, terms: [], bonds: [], nextLotId: 1,
       // цена покупки вклада и акций (средняя цена); прибыль за год — рынок с прошлого хода (проценты, доходность, рост квартиры, обвал)
-      cost: { deposit: 0, stocks: 0, fx: 0 }, gains: { year: 0 },
+      cost: { deposit: 0, stocks: 0, fx: 0, fund: 0 }, gains: { year: 0 },
       // курс твёрдой валюты (₽ за 1 $), реальное отклонение (лог), доллары на счёте, курс прошлого хода; null — в стране нет валюты
       fx: null,
       // переводы хода из наличных ({ act, share }) для «Как в прошлом году»; lastPlan — переводы прошлого хода
@@ -88,7 +91,10 @@
       stats: { cardYears: 0, cardRateSum: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0,
         regimeYears: {}, realDeposit: 1, realStock: 1,
         // валюта (в ценах старта): куплено и продано, число прыжков курса, курс на старте — для урока и balance-sim
-        fxBought: 0, fxSold: 0, fxJumps: 0, fxRate0: C.fx.startRate },
+        fxBought: 0, fxSold: 0, fxJumps: 0, fxRate0: C.fx.startRate,
+        // фиксированный доход (в ценах старта): купоны, результат продаж облигаций до погашения, проценты срочных вкладов,
+        // сгоревшие проценты, вложено в срочные вклады и облигации — для урока и balance-sim
+        couponsGot: 0, bondSold: 0, termInterest: 0, termLost: 0, fixedBought: 0 },
       twin: 0, history: [], log: [], final: null,
     };
     const K = countryOf(s);
@@ -150,10 +156,17 @@
   const fxBid = (s) => s.fx.rate * (1 - fxSpread(s) / 2);
   const fxAsk = (s) => s.fx.rate * (1 + fxSpread(s) / 2);
   const fxValue = (s) => (s.fx ? round(s.fx.units * fxBid(s)) : 0);
-  // Позиции с ценой покупки: вклад, акции и (в стране с валютой) валютный счёт
-  const posKey = (s, k) => k === 'deposit' || k === 'stocks' || (k === 'fx' && !!s.fx);
-  const posValue = (s, k) => (k === 'fx' ? fxValue(s) : s[k]);
-  const assets = (s) => s.cash + s.deposit + fxValue(s) + s.stocks + (s.home ? s.home.value : 0);
+  // Срочные вклады и облигации — списки лотов: сумма стоимостей и цен покупки
+  const lotsValue = (list) => list.reduce((a, l) => a + l.value, 0);
+  const lotsCost = (list) => list.reduce((a, l) => a + l.cost, 0);
+  // Позиции с ценой покупки: вклад, фонд ликвидности, акции и (в стране с валютой) валютный счёт; срочные вклады и облигации — лоты
+  const posKey = (s, k) => k === 'deposit' || k === 'stocks' || k === 'fund' || (k === 'fx' && !!s.fx);
+  const lotKey = (k) => k === 'terms' || k === 'bonds';
+  const posValue = (s, k) => (k === 'fx' ? fxValue(s) : lotKey(k) ? lotsValue(s[k]) : s[k]);
+  // на «Новичке» фонд и лоты пусты: слагаемые — нули, и суммы бит-в-бит как раньше
+  const assets = (s) => s.cash + s.fund + s.deposit + lotsValue(s.terms) + lotsValue(s.bonds) + fxValue(s) + s.stocks + (s.home ? s.home.value : 0);
+  // Ликвидность для подушки (счастье, предупреждение перед долгом): наличные, фонд, вклад, валюта — без срочных вкладов и облигаций
+  const liquidity = (s) => s.cash + s.fund + s.deposit + fxValue(s);
   const netWorth = (s) => assets(s) - totalDebt(s);
   const kidAge = (s, k) => s.year - k.born;
   const activeKids = (s) => s.kids.filter((k) => kidAge(s, k) < C.kidYears).length;
@@ -359,10 +372,107 @@
     log(s, D.CURRENCY_TEXT.shortLog(money(x)), 'warn');
     return x;
   }
-  // Списать сумму: наличные → вклад → валютный счёт → кредитка. Возвращает сумму на кредитке.
+  // ---------- Фиксированный доход ----------
+  const X = C.fixed;
+  // Вес короткой ставки на сроке n лет: w(1) ≈ 0,85, w(10) ≈ 0,29 (длинный конец тянется к долгосрочной ставке страны)
+  const curveW = (n) => (1 - Math.exp(-n / X.tau)) / (n / X.tau);
+  // Доходность облигации с остатком n лет при ключевой key (любой остаток, не только сроки выпуска)
+  function bondYield(s, key, n) {
+    const L = countryOf(s).bonds.longRate;
+    return Math.max(X.minYield, L + (key - L) * curveW(n) + X.slope * Math.min(n, 10) / 10);
+  }
+  // Ставки года фонда, срочных вкладов и облигаций — функции ключевой ставки и ставки вклада, без случайных чисел
+  function fixedRates(s, keyRate, depositRate) {
+    const termRates = {}, bondYields = {};
+    Object.keys(X.termPremium).forEach((t) => { termRates[t] = depositRate + X.termPremium[t]; });
+    X.bondTerms.forEach((t) => { bondYields[t] = bondYield(s, keyRate, t); });
+    return { fundRate: Math.max(X.minRate, keyRate - X.fundFee), termRates, bondYields };
+  }
+  // Цена выпуска номиналом face с купоном c при остатке n выплат и доходности y; n ≤ 0 — номинал
+  function bondPrice(face, c, n, y) {
+    if (n <= 0) return face;
+    if (Math.abs(y) < 1e-9) return face * (c * n + 1);
+    const d = Math.pow(1 + y, -n);
+    return face * (c * (1 - d) / y + d);
+  }
+  // Переоценка выпуска на остаток n по ключевой key; возвращает изменение стоимости
+  function revalue(s, b, n, key) {
+    const v0 = b.value;
+    b.value = round(bondPrice(b.face, b.coupon, n, bondYield(s, key, n)));
+    return b.value - v0;
+  }
+  const termOk = (t) => has(X.termPremium, t);
+  const bondTermOk = (t) => X.bondTerms.includes(t);
+  // Открыть срочный вклад или купить выпуск на a рублей (наличные двигает вызывающий код)
+  function openLot(s, a, term, renew) {
+    const l = { id: s.nextLotId++, term, rate: s.macro.termRates[term], base: a, value: a, cost: a, ends: s.year + term - 1, renew: renew !== false };
+    s.terms.push(l);
+    s.stats.fixedBought += a / s.priceIndex;
+    return l;
+  }
+  function openBond(s, a, term) {
+    const b = { id: s.nextLotId++, term, coupon: s.macro.bondYields[term], face: a, value: a, cost: a, ends: s.year + term - 1 };
+    s.bonds.push(b);
+    s.stats.fixedBought += a / s.priceIndex;
+    return b;
+  }
+  // Снять со срочных вкладов до x рублей (с самого нового): в оплату идёт сумма на начало срока, проценты снятой доли сгорают.
+  // Возвращает { got, burn }.
+  function takeTerms(s, x) {
+    let got = 0, burn = 0;
+    while (x - got > 0 && s.terms.length) {
+      const l = s.terms[s.terms.length - 1];
+      const y = Math.min(l.base, x - got), k = y / l.base;
+      const lost = l.value * k - y;
+      l.value = round(l.value * (1 - k)); l.cost -= l.cost * k; l.base -= y;
+      got += y; burn += lost;
+      if (l.base < 1) s.terms.pop();
+    }
+    s.stats.termLost += burn / s.priceIndex;
+    return { got, burn };
+  }
+  // Продать облигаций до x рублей по текущей стоимости (с самого нового выпуска); доля x / стоимость уменьшает номинал и цену покупки.
+  // Результат продажи (выручка − цена покупки проданной доли) — в stats.bondSold. Возвращает выручку.
+  function takeBonds(s, x) {
+    let got = 0, res = 0;
+    while (x - got > 0 && s.bonds.length) {
+      const b = s.bonds[s.bonds.length - 1];
+      const y = Math.min(b.value, x - got), k = b.value > 0 ? y / b.value : 1;
+      res += y - b.cost * k;
+      b.face -= b.face * k; b.cost -= b.cost * k; b.value -= y;
+      got += y;
+      if (b.value < 1) s.bonds.pop();
+    }
+    s.stats.bondSold += res / s.priceIndex;
+    return got;
+  }
+  // Нехватка (тяжёлый удар, лента, доля при разводе): фонд, срочные вклады, облигации — с записью в журнал. Возвращают, сколько получено.
+  function fromFund(s, rest) {
+    const x = Math.min(s.fund, rest);
+    if (!(x > 0)) return 0;
+    takeFrom(s, 'fund', x);
+    log(s, D.FIXED_TEXT.shortLog.fund(x), 'warn');
+    return x;
+  }
+  function fromTerms(s, rest) {
+    if (!(rest > 0) || !s.terms.length) return 0;
+    const r = takeTerms(s, rest);
+    if (r.got > 0) log(s, D.FIXED_TEXT.shortLog.terms(r.got, r.burn), 'warn');
+    return r.got;
+  }
+  function fromBonds(s, rest) {
+    if (!(rest > 0) || !s.bonds.length) return 0;
+    const x = takeBonds(s, rest);
+    if (x > 0) log(s, D.FIXED_TEXT.shortLog.bonds(x), 'warn');
+    return x;
+  }
+
+  // Списать сумму: наличные → фонд ликвидности → вклад → валютный счёт → кредитка. Возвращает сумму на кредитке.
+  // Срочные вклады и облигации, как и акции, обычной нехваткой не трогаются.
   function pay(s, amount) {
     let rest = round(amount);
     const fc = Math.min(s.cash, rest); s.cash -= fc; rest -= fc;
+    if (rest > 0) rest -= fromFund(s, rest);
     if (rest > 0) {
       const fd = Math.min(s.deposit, rest); takeFrom(s, 'deposit', fd); rest -= fd;
       if (fd > 0) log(s, `Не хватило наличных — снято со вклада ${money(fd)}.`, 'warn');
@@ -375,14 +485,18 @@
     }
     return rest;
   }
-  // Оплата тяжёлого удара (лечение, похороны, юрист при разводе): наличные → вклад → валюта → акции → кредитка.
-  // Продажа акций мимо ACTIONS.sellStocks — не паника (panicSold не растёт). Возвращает сумму на кредитке.
+  // Оплата тяжёлого удара (лечение, похороны, юрист при разводе): наличные → фонд → вклад → валюта → срочные вклады (досрочно)
+  // → облигации → акции → кредитка. Продажа акций и облигаций мимо действий игрока — не паника (panicSold не растёт).
+  // Возвращает сумму на кредитке.
   function payHeavy(s, amount) {
     let rest = round(amount);
     const fc = Math.min(s.cash, rest); s.cash -= fc; rest -= fc;
+    if (rest > 0) rest -= fromFund(s, rest);
     const fd = Math.min(s.deposit, rest); takeFrom(s, 'deposit', fd); rest -= fd;
     if (fd > 0) log(s, `Не хватило наличных — снято со вклада ${money(fd)}.`, 'warn');
     if (rest > 0) rest -= fromFx(s, rest);
+    if (rest > 0) rest -= fromTerms(s, rest);
+    if (rest > 0) rest -= fromBonds(s, rest);
     const fs = Math.min(s.stocks, rest); takeFrom(s, 'stocks', fs); rest -= fs;
     if (fs > 0) log(s, `Не хватило наличных и вклада — продано акций на ${money(fs)}.`, 'warn');
     return rest > 0 ? pay(s, rest) : 0;
@@ -543,12 +657,17 @@
     const T = round(q * common - eq);
     return { q, prenup: P.prenup, common: round(common), personal: round(personal), commonHome, mode: m, T, loss, eq, share: Math.max(0, T + eq) };
   }
-  // Выплата партнёру: наличные → вклад → валюта → акции → кредит. Продажа акций мимо ACTIONS.sellStocks (не паника).
+  // Выплата партнёру: наличные → фонд → вклад → валюта → срочные вклады → облигации → акции → кредит.
+  // Продажа акций и облигаций мимо действий игрока (не паника).
   function payOut(s, amount) {
     let rest = round(amount);
     const take = (k) => { const x = Math.min(s[k], rest); if (k === 'cash') s[k] -= x; else takeFrom(s, k, x); rest -= x; };
-    take('cash'); take('deposit');
+    take('cash');
+    if (rest > 0) rest -= fromFund(s, rest);
+    take('deposit');
     if (rest > 0) rest -= fromFx(s, rest);
+    if (rest > 0) rest -= fromTerms(s, rest);
+    if (rest > 0) rest -= fromBonds(s, rest);
     take('stocks');
     if (rest > 0) addLoan(s, D.MARRIAGE_TEXT.payoutLoan, rest, s.macro.keyRate + C.mortgageSpread, M.payoutYears, 'payout');
     return rest;
@@ -760,16 +879,29 @@
       gain: (x) => { s.cash += round(x); },
       // вклад, акции и валютный счёт вне рынка — с ценой покупки (k — 'deposit' | 'stocks' | 'fx'): put — пополнение, take — списание
       // (fx — сумма в рублях по курсу банка; в стране без валюты put бросает ошибку, take ничего не делает)
-      put: (k, x) => { if (!posKey(s, k)) throw new Error('put: ' + k); putTo(s, k, x); },
-      // списание не больше стоимости позиции: цена покупки не уходит в минус
+      // fund — фонд ликвидности; terms / bonds — новый лот (срок term, по умолчанию 1 год, без продления) по ставке года
+      put: (k, x, term) => {
+        if (k === 'terms') { openLot(s, round(x), termOk(term) ? term : 1, false); return; }
+        if (k === 'bonds') { openBond(s, round(x), bondTermOk(term) ? term : 1); return; }
+        if (!posKey(s, k)) throw new Error('put: ' + k);
+        putTo(s, k, x);
+      },
+      // списание не больше стоимости позиции: цена покупки не уходит в минус.
+      // terms / bonds: сумма не меньше стоимости — изъять все лоты; меньше — по правилу частичного снятия (с самого нового)
       take: (k, x) => {
+        if (lotKey(k)) {
+          if (!(x > 0) || !s[k].length) return;
+          if (x >= lotsValue(s[k])) { s[k] = []; return; }
+          if (k === 'terms') takeTerms(s, x); else takeBonds(s, x);
+          return;
+        }
         if (k === 'fx' && !s.fx) return;
         if (!posKey(s, k)) throw new Error('take: ' + k);
         const v = posValue(s, k);
         if (k === 'fx' && !(Math.min(x, v) > 0)) return;
         takeFrom(s, k, Math.min(x, v));
       },
-      // стоимость позиции в рублях (валютный счёт — по курсу продажи, без валюты — 0)
+      // стоимость позиции в рублях (валютный счёт — по курсу продажи, без валюты — 0; terms / bonds — сумма стоимостей лотов)
       value: (k) => posValue(s, k),
       happy: (d) => { s.happiness = clamp(s.happiness + d, 0, 100); },
       loan: (name, amount, rate, years, kind) => addLoan(s, name, amount, rate, years, kind || 'consumer'),
@@ -864,6 +996,8 @@
       layoffChance: crisis ? 0.25 : 0.03, wageIndex: 0.9, careerMult: 1, wageShock: crisis ? 0.03 : 0,
       regime: null, regimeYear: 0, regimeChanged: false,
     };
+    // ставки фонда, срочных вкладов и облигаций — без rand, порядок RNG v1 не меняется
+    Object.assign(s.macro, fixedRates(s, keyRate, depositRate));
     applyShock(s);
   }
 
@@ -933,6 +1067,7 @@
       layoffChance: R.layoff, wageIndex: R.wageIndex, careerMult: R.careerMult, wageShock: R.wageShock,
       regime: reg.id, regimeYear: reg.year, regimeChanged: entered,
     };
+    Object.assign(s.macro, fixedRates(s, keyRate, depositRate));
     applyShock(s);
     fxJump(s, K, reg.id, entered);
   }
@@ -1139,7 +1274,21 @@
     s.plan = { moves: [], repeated: false };
     s.extraIncome = 0;
     genMacro(s);
+    fixedNewYear(s);
     rollEvents(s);
+  }
+
+  // Начало года, после экономики года: срочные вклады с вышедшим сроком продлеваются по новой ставке
+  // (сумма на начало срока — текущая сумма, цена покупки прежняя), облигации переоцениваются по новой кривой (процентный риск).
+  // Без случайных чисел; без лотов ничего не делает.
+  function fixedNewYear(s) {
+    const m = s.macro;
+    s.terms.forEach((l) => {
+      if (l.ends >= s.year) return;
+      l.rate = m.termRates[l.term]; l.base = l.value; l.ends = s.year + l.term - 1;
+      log(s, D.FIXED_TEXT.renewLog(l.value, l.term, l.rate), 'info');
+    });
+    s.bonds.forEach((b) => { s.gains.year += revalue(s, b, b.ends - s.year + 1, m.keyRate); });
   }
 
   // ---------- События ----------
@@ -1320,6 +1469,64 @@
       fxSell(s, a); s.cash += a;
       return ok(D.CURRENCY_TEXT.sold(a, u0 - s.fx.units));
     },
+    // фонд ликвидности (уровень «Вкладчик»): положить и забрать без потерь
+    buyFund(s, a) {
+      a = Math.min(round(a), s.cash);
+      if (!(a > 0)) return fail('Нет свободных наличных');
+      s.cash -= a; putTo(s, 'fund', a);
+      return ok(D.FIXED_TEXT.fundIn(a));
+    },
+    sellFund(s, a) {
+      a = Math.min(round(a), s.fund);
+      if (!(a > 0)) return fail(D.FIXED_TEXT.fundEmpty);
+      takeFrom(s, 'fund', a); s.cash += a;
+      return ok(D.FIXED_TEXT.fundOut(a));
+    },
+    // срочный вклад: открыть на срок (1 или 3 года) с продлением или без, закрыть досрочно, переключить продление
+    openTerm(s, a, term, renew) {
+      term = +term;
+      if (!termOk(term)) return fail(D.FIXED_TEXT.noTerm);
+      a = Math.min(round(a), s.cash);
+      if (!(a > 0)) return fail('Нет свободных наличных');
+      s.cash -= a;
+      const l = openLot(s, a, term, renew);
+      return ok(D.FIXED_TEXT.opened(a, term, l.rate));
+    },
+    // в наличные — сумма на начало срока, проценты текущего срока сгорают
+    closeTerm(s, id) {
+      const l = s.terms.find((x) => x.id === +id);
+      if (!l) return fail(D.FIXED_TEXT.noDeposit);
+      const burn = l.value - l.base;
+      s.cash += l.base;
+      s.stats.termLost += burn / s.priceIndex;
+      s.terms = s.terms.filter((x) => x !== l);
+      return ok(D.FIXED_TEXT.closed(l.base, burn));
+    },
+    termRenew(s, id) {
+      const l = s.terms.find((x) => x.id === +id);
+      if (!l) return fail(D.FIXED_TEXT.noDeposit);
+      l.renew = !l.renew;
+      return ok(D.FIXED_TEXT.renewSet(l.renew));
+    },
+    // облигации: купить выпуск по номиналу с купоном = доходности срока года; продать целиком по текущей стоимости (не паника)
+    buyBond(s, a, term) {
+      term = +term;
+      if (!bondTermOk(term)) return fail(D.FIXED_TEXT.noTerm);
+      a = Math.min(round(a), s.cash);
+      if (!(a > 0)) return fail('Нет свободных наличных');
+      s.cash -= a;
+      const b = openBond(s, a, term);
+      return ok(D.FIXED_TEXT.bought(a, term, b.coupon));
+    },
+    sellBond(s, id) {
+      const b = s.bonds.find((x) => x.id === +id);
+      if (!b) return fail(D.FIXED_TEXT.noBond);
+      const gain = b.value - b.cost;
+      s.cash += b.value;
+      s.stats.bondSold += gain / s.priceIndex;
+      s.bonds = s.bonds.filter((x) => x !== b);
+      return ok(D.FIXED_TEXT.sold(b.value, gain));
+    },
     payCard(s, a) {
       a = Math.min(round(a), s.cash, s.card);
       if (!(a > 0)) return fail(s.card <= 0 ? 'Долга по кредитке нет' : 'Нет наличных');
@@ -1446,11 +1653,18 @@
     // переводы из наличных записываются долей от наличных — для «Как в прошлом году» (RNG и деньги не трогаются)
     const cash0 = s.cash;
     const r = fn(s, ...args);
-    if (r.ok && PLAN_MOVES.includes(name) && cash0 > 0) s.plan.moves.push({ act: name, share: (cash0 - s.cash) / cash0 });
+    if (r.ok && PLAN_MOVES.includes(name) && cash0 > 0) {
+      // opt — аргументы после суммы (срок, продление); у переводов без них поля нет
+      const mv = { act: name, share: (cash0 - s.cash) / cash0 };
+      if (args.length > 1) mv.opt = args.slice(1);
+      s.plan.moves.push(mv);
+    }
     return r;
   }
   // Переводы хода, которые повторяет «Как в прошлом году»
-  const PLAN_MOVES = ['payCard', 'deposit', 'buyFx', 'buyStocks'];
+  const PLAN_MOVES = ['payCard', 'deposit', 'buyFund', 'openTerm', 'buyBond', 'buyFx', 'buyStocks'];
+  // Подпись перевода: строка или функция от аргументов после суммы
+  const moveLabel = (map, m) => (typeof map[m.act] === 'function' ? map[m.act](...(m.opt || [])) : map[m.act]);
   // «Как в прошлом году»: переводы прошлого хода в том же порядке, каждый — та же доля от текущих наличных.
   // Невозможный перевод пропускается; раз за ход; без случайных чисел.
   function repeatMoves(s) {
@@ -1460,8 +1674,8 @@
     const done = [];
     s.lastPlan.forEach((m) => {
       const cash0 = s.cash;
-      const r = act(s, m.act, round(m.share * s.cash));
-      if (r.ok) done.push(`${T.moveDone[m.act]} ${money(cash0 - s.cash)}`);
+      const r = act(s, m.act, round(m.share * s.cash), ...(m.opt || []));
+      if (r.ok) done.push(`${moveLabel(T.moveDone, m)} ${money(cash0 - s.cash)}`);
     });
     if (!done.length) return fail(T.repeatNothing);
     s.plan.repeated = true;
@@ -1477,7 +1691,8 @@
     // в полной семье ребёнок младше 18 у другого родителя даёт 2, а не 4; в «Обычной» формула v1
     const young = s.household ? s.kids.filter((k) => kidAge(s, k) < C.kidYears && k.livesWith !== 'other').length : activeKids(s);
     t += Math.min(12, young * 4 + (s.kids.length - young) * 2);
-    const liquid = s.cash + s.deposit + fxValue(s);
+    // подушка: наличные, фонд, вклад и валюта; срочные вклады и облигации без потерь не снять
+    const liquid = liquidity(s);
     const yearSpend = b.expenses + b.loans;
     if (liquid >= yearSpend / 2) t += 6;
     else if (liquid < yearSpend / 12) t -= 4;
@@ -1544,10 +1759,12 @@
     if (s.cash < 0) {
       const short = -s.cash; s.cash = 0;
       rep.shortfall = short;
+      const dep0 = s.deposit;
       rep.toCard = pay(s, short);
+      // только вклад — текст v1; фонд или валютный счёт — «из сбережений»
       rep.notes.push(rep.toCard > 0
         ? `Расходы превысили доходы на ${money(short)}. ${money(rep.toCard)} ушло в долг по кредитке.`
-        : `Расходы превысили доходы на ${money(short)} — пришлось взять со вклада.`);
+        : `Расходы превысили доходы на ${money(short)} — пришлось взять ${dep0 - s.deposit >= round(short) ? 'со вклада' : 'из сбережений'}.`);
     }
 
     // инвестиции
@@ -1564,6 +1781,8 @@
     // курс валюты: дрейф на разницу инфляций и изменение реального отклонения (отдельный поток, основной RNG не трогается)
     rep.fxGain = fxDrift(s, m);
     s.gains.year += rep.fxGain;
+    // фонд, срочные вклады и облигации (без случайных чисел; на «Новичке» пусто — нули)
+    fixedYear(s, m, rep);
     rep.loanInterest = round(loanInterest); rep.cardInt = cardInt;
     s.stats.interestPaid += (loanInterest + cardInt) / s.priceIndex;
     s.stats.interestEarned += depInt / s.priceIndex;
@@ -1647,6 +1866,42 @@
     return fxValue(s) - v0;
   }
 
+  // Шаг 5 года для фиксированного дохода: проценты фонда, проценты срочных вкладов и конец срока (продление — в начале
+  // следующего года, без продления — в наличные), купоны, погашение и переоценка выпусков на оставшийся срок по кривой года.
+  // Всё — в прибыль за год и в отчёт; проценты и купоны — в stats.interestEarned (в ценах старта).
+  function fixedYear(s, m, rep) {
+    const T = D.FIXED_TEXT, PI = s.priceIndex, st = s.stats;
+    const fundInt = round(s.fund * m.fundRate);
+    s.fund += fundInt;
+    let termInt = 0;
+    s.terms = s.terms.filter((l) => {
+      const int = round(l.value * l.rate);
+      l.value += int; termInt += int;
+      if (s.year < l.ends || l.renew) return true;
+      s.cash += l.value;
+      log(s, T.returnLog(l.value), 'info');
+      return false;
+    });
+    let coupons = 0, bondGain = 0;
+    s.bonds = s.bonds.filter((b) => {
+      const c = round(b.face * b.coupon);
+      s.cash += c; coupons += c;
+      if (s.year >= b.ends) {
+        const face = round(b.face);
+        s.cash += face; bondGain += face - b.value;
+        log(s, T.maturedLog(face, c), 'good');
+        return false;
+      }
+      bondGain += revalue(s, b, b.ends - s.year, m.keyRate);
+      return true;
+    });
+    s.gains.year += fundInt + termInt + coupons + bondGain;
+    st.interestEarned += (fundInt + termInt + coupons) / PI;
+    st.termInterest += termInt / PI;
+    st.couponsGot += coupons / PI;
+    rep.fundInt = fundInt; rep.termInt = termInt; rep.coupons = coupons; rep.bondGain = bondGain;
+  }
+
   // Шаг 9 года в полной семье. b — бюджет года, PI0 — индекс цен, по которому он посчитан.
   function familyYear(s, b, m, PI0, lost, rep, lostParents) {
     const h = s.household, st = s.stats, P = s.partner;
@@ -1725,7 +1980,8 @@
     const living = C.baseLiving * ls.mult * (s.partner ? C.partnerLivingMult : 1) * PI;
     const housing = s.home ? s.home.value * C.homeMaintenance : C.rent * ls.housing * s.rentMult * PI;
     const need = living + housing + (s.car ? C.carUpkeep * PI : 0);
-    const liquid = s.cash + s.deposit + fxValue(s) + s.stocks - totalDebt(s);
+    // финансовые позиции без квартиры: облигации — по текущей стоимости, валюта — по курсу продажи
+    const liquid = s.cash + s.fund + s.deposit + lotsValue(s.terms) + lotsValue(s.bonds) + fxValue(s) + s.stocks - totalDebt(s);
     const pens = pension(s);
     const passive = C.safeWithdrawal * Math.max(0, liquid);
     const coverage = (pens + passive) / need;
@@ -1794,6 +2050,11 @@
         realDeposit: s.stats.realDeposit };
       lessons.push(D.CURRENCY_TEXT.lesson(fx));
     }
+    // урок об облигациях и срочных вкладах — если они открывались (после урока о валюте, перед уплаченными процентами)
+    const st0 = s.stats;
+    const fixed = { coupons: st0.couponsGot, bondSold: st0.bondSold, termInterest: st0.termInterest, termLost: st0.termLost, bought: st0.fixedBought,
+      lesson: st0.fixedBought > 0 };
+    if (fixed.lesson) lessons.push(D.FIXED_TEXT.lesson(fixed));
     if (s.stats.interestPaid > 0) lessons.push(`Банкам уплачено процентов на ${money(s.stats.interestPaid)}, а получено с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
     if (s.stats.cardYears > 0) {
       // в «Обычной» — текст v1; в стране с режимами — средняя фактическая ставка за годы с долгом
@@ -1816,6 +2077,7 @@
       ...(marriage || {}),
       ...(parents ? { parents } : {}),
       ...(s.fx ? { fx: { rate: s.fx.rate, rateX: s.fx.rate / s.stats.fxRate0, jumps: s.stats.fxJumps, value: fxValue(s), lesson: !!fx } } : {}),
+      fixed,
       score: round(Math.max(0, nwReal) / 10000 + avgHappy * 10),
     };
   }
@@ -1854,13 +2116,14 @@
     const b = budget(s);
     const m = s.macro;
     const monthly = (b.expenses + b.loans) / 12;
-    const liquid = s.cash + s.deposit;
+    // ликвидность — наличные, вклад и фонд ликвидности (на «Новичке» фонд пуст, как в v1)
+    const liquid = s.cash + s.deposit + s.fund;
     if (s.card > 0) out.push({ type: 'bad', text: `Долг по кредитке ${money(s.card)} под ${pct(m.keyRate + C.cardSpread)}. Погаси его в первую очередь: ни одна инвестиция столько не принесёт.` });
     if (b.balance < 0) out.push({ type: 'bad', text: `В этом году расходы больше доходов на ${money(-b.balance)}. Разница уйдёт со вклада или в кредитку. Снизь уровень жизни?` });
     if (liquid < monthly * 3) out.push({ type: 'warn', text: `Подушка безопасности меньше 3 месяцев расходов (${money(monthly * 3)}). Одно сокращение или болезнь, и придётся занимать.` });
     if (s.cash > monthly * 6 && s.cash > 50000) out.push({ type: 'warn', text: `${money(s.cash)} лежат наличными без процентов. Инфляция ${pct(m.inflation, 0)} съедает их. Положи на вклад (${pct(m.depositRate)}) или в акции.` });
     const expLoan = s.loans.filter((l) => l.kind !== 'mortgage').sort((a, b2) => b2.rate - a.rate)[0];
-    if (expLoan && s.cash + s.deposit > monthly * 4) out.push({ type: 'warn', text: `Кредит «${expLoan.name}» под ${pct(expLoan.rate)}. Досрочное погашение — это гарантированная «доходность» ${pct(expLoan.rate)}.` });
+    if (expLoan && liquid > monthly * 4) out.push({ type: 'warn', text: `Кредит «${expLoan.name}» под ${pct(expLoan.rate)}. Досрочное погашение — это гарантированная «доходность» ${pct(expLoan.rate)}.` });
     // полная семья: этапы детей и няня плюс помощь взрослым детям (потоки с полем kid) больше трети дохода семьи
     if (familyFull(s)) {
       const kidCost = b.kids + b.flowList.filter((f) => f.dir < 0 && f.kid != null).reduce((a, f) => a + f.amount, 0);
@@ -1991,13 +2254,31 @@
   // ---------- Портфель ----------
   // Сводка панели «Портфель» (чтение, состояние и RNG не трогаются): активы, долги, чистый капитал, прибыль за год
   // (рынок с прошлого хода) и всего (стоимость − цена покупки), группы с позициями и подытогами, данные повтора.
+  // Лучшее предложение года по срокам { срок: ставка } → { term, rate }
+  function bestOffer(rates) {
+    let best = null;
+    Object.keys(rates || {}).forEach((t) => { if (!best || rates[t] > best.rate) best = { term: +t, rate: rates[t] }; });
+    return best;
+  }
+  function lotRow(list, rateOf, offers, note) {
+    const FT = D.FIXED_TEXT;
+    if (!list.length) {
+      const b = bestOffer(offers);
+      return { value: 0, cost: 0, note: b ? FT.notes.best(b.term, b.rate) : '' };
+    }
+    return { value: lotsValue(list), cost: lotsCost(list), note: note(list.length, Math.max(...list.map(rateOf))) };
+  }
   function portfolio(s) {
-    const T = D.PORTFOLIO_TEXT, lvl = levelOf(s), m = s.macro || {};
+    const T = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT, lvl = levelOf(s), m = s.macro || {};
     const live = s.phase === 'live';
     const acts = (list, id) => (live ? [] : list.map((a) => (id != null ? { act: a, label: T.actions[a], id } : { act: a, label: T.actions[a] })));
     const pos = {
       cash: () => ({ value: s.cash, cost: null, note: T.notes.cash }),
+      fund: () => ({ value: s.fund, cost: s.cost.fund, note: pct(m.fundRate || 0) }),
       deposit: () => ({ value: s.deposit, cost: s.cost.deposit, note: pct(m.depositRate || 0) }),
+      // срочные вклады и облигации — одна строка: сумма лотов, цена покупки, число лотов и лучшая ставка (без лотов — предложение года)
+      terms: () => lotRow(s.terms, (l) => l.rate, m.termRates, FT.notes.terms),
+      bonds: () => lotRow(s.bonds, (b) => b.coupon, m.bondYields, FT.notes.bonds),
       fx: () => ({ value: fxValue(s), cost: s.cost.fx, note: T.notes.fx(s.fx.units, s.fx.rate) }),
       stocks: () => ({ value: s.stocks, cost: s.cost.stocks, note: T.notes.stocks }),
       home: () => ({ value: s.home.value, cost: s.home.bought, note: T.notes.home }),
@@ -2028,7 +2309,7 @@
       list.forEach((r) => { if (r.gain != null) gainAll += r.gain; });
       return { id: g.id, name: g.name, total: list.reduce((a, r) => a + r.value, 0), rows: list };
     });
-    const moves = s.lastPlan.map((x) => ({ act: x.act, share: x.share, label: T.moves[x.act] }));
+    const moves = s.lastPlan.map((x) => ({ act: x.act, share: x.share, label: moveLabel(T.moves, x) }));
     return {
       total, debt, net: total - debt, real: (total - debt) / s.priceIndex, cash: s.cash,
       gainYear: s.gains.year, gainAll, groups,
@@ -2046,8 +2327,63 @@
       label: T.economy, rateText: '1 $ = ' + T.rate(f.rate), changeText: change == null ? null : T.change(change) };
   }
 
+  // Окно сделки (kind — 'terms' | 'bonds'): сроки со ставками, сумма из поля панели, итог, посчитанный движком, лоты с кнопками.
+  // opts: { amount, term, renew }. На ленте и ниже «Вкладчика» кнопок нет. Состояние и RNG не трогаются.
+  const DEAL_TERM = { terms: 3, bonds: 5 };   // срок, выбранный при открытии окна
+  function dealView(s, kind, opts) {
+    const FT = D.FIXED_TEXT, W = FT.deal, m = s.macro || {};
+    if (kind !== 'terms' && kind !== 'bonds') return null;
+    opts = opts || {};
+    const isTerm = kind === 'terms';
+    const rates = (isTerm ? m.termRates : m.bondYields) || {};
+    const list = isTerm ? Object.keys(X.termPremium).map(Number) : X.bondTerms;
+    const term = list.includes(+opts.term) ? +opts.term : DEAL_TERM[kind];
+    const renew = opts.renew !== false;
+    const live = s.phase === 'live';
+    const open = !live && !s.over && s.phase === 'plan' && !s.pending.some(isNews) && levelOf(s) >= 2;
+    const amount = Math.max(0, Math.min(round(opts.amount || 0), s.cash));
+    const rate = rates[term] || 0;
+    let preview;
+    if (!(amount > 0)) preview = W.noAmount;
+    else if (isTerm) preview = W.termPreview(amount, term, round(amount * Math.pow(1 + rate, term)), renew);
+    else preview = W.bondPreview(amount, term, round(amount * rate));
+    const endAge = (l) => s.age + (l.ends - s.year);
+    const lots = isTerm
+      ? s.terms.map((l) => ({ id: l.id, text: W.termLot(l.value, l.rate, endAge(l)), note: l.ends < s.year ? W.ended : '',
+        value: l.value, base: l.base, rate: l.rate, ends: l.ends, endAge: endAge(l), renew: l.renew, burn: l.value - l.base,
+        actions: open ? [{ act: 'closeTerm', id: l.id, label: W.close(l.value - l.base) }, { act: 'termRenew', id: l.id, label: W.renew(l.renew), on: l.renew }] : [] }))
+      : s.bonds.map((b) => ({ id: b.id, text: W.bondLot(b.face, b.coupon, endAge(b)), note: W.bondValue(b.value, b.value - b.cost),
+        face: b.face, coupon: b.coupon, ends: b.ends, endAge: endAge(b), value: b.value, gain: b.value - b.cost,
+        actions: open ? [{ act: 'sellBond', id: b.id, label: W.sell(b.value) }] : [] }));
+    return {
+      kind, title: W[kind].title, icon: W[kind].icon, intro: W[kind].intro, termH: W.termH, lotsH: W[kind].lotsH, noLots: W[kind].noLots,
+      confirm: W[kind].confirm, done: W.done, liveText: live ? W.live : null,
+      terms: list.map((t) => ({ term: t, rate: rates[t] || 0, label: FT.notes.best(t, rates[t] || 0), active: t === term })),
+      term, renew: isTerm ? { on: renew, label: renew ? W.renewOn : W.renewOff, alt: renew ? W.renewOff : W.renewOn } : null,
+      amount, amountText: W.amount(amount), preview, lots,
+      can: open && amount > 0, act: isTerm ? 'openTerm' : 'buyBond', args: isTerm ? [amount, term, renew] : [amount, term],
+      live,
+    };
+  }
+  // Ставки фонда и облигаций для панели «Экономика»: null ниже «Вкладчика»
+  function ratesView(s) {
+    if (levelOf(s) < 2 || !s.macro || !s.macro.bondYields) return null;
+    const m = s.macro, FT = D.FIXED_TEXT;
+    return { fund: m.fundRate, bond1: m.bondYields[1], bond10: m.bondYields[10], label: FT.ratesH, text: FT.rates(m.fundRate, m.bondYields[1], m.bondYields[10]) };
+  }
+  // «До подушки»: подушка — полгода расходов и платежей; есть — вклад и фонд ликвидности вместе; gap — сколько добавить из наличных;
+  // where — куда класть (фонд — с «Вкладчика» или если он уже есть)
+  function cushion(s) {
+    const b = budget(s), target = round((b.expenses + b.loans) / 2), have = s.deposit + s.fund;
+    const where = s.fund > 0 || levelOf(s) >= 2 ? 'На вклад и в фонд' : 'На вклад';
+    return { target, have, need: Math.max(0, target - have), gap: Math.max(0, Math.min(s.cash, target - have)), where };
+  }
+
   const Engine = {
-    newGame, portfolio, fxView, fxValue, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
+    newGame, portfolio, fxView, fxValue, dealView, ratesView, cushion, liquidity,
+    // фиксированный доход (проверки в Node): доходность остатка срока, цена выпуска, ставки года;
+    // правила списаний (обычная нехватка, тяжёлый удар, доля при разводе) — меняют состояние, интерфейс их не вызывает
+    bondYield, bondPrice, fixedRates, pay, payHeavy, payOut, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
     // лента года: переход к ленте, бегунок, ближайшая остановка, истечение ложной срочности
     liveYear, advance, nextStop, timeoutEvent,
     netWorth, totalDebt, consumerDebt, assets, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,
