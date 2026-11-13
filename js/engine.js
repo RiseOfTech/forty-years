@@ -67,7 +67,7 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 14, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 15, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       // фиксированный доход («Вкладчик»): фонд ликвидности (₽), срочные вклады { id, term, rate, base, value, cost, ends, renew }
@@ -97,6 +97,8 @@
       phase: 'plan', cursor: 1, when: {},
       // долг по кредитке, взятый на ленте в этом году: сумма и сумма × (12 − месяц) / 12 (для процентов за оставшиеся месяцы)
       laneDebt: { card: 0, part: 0 },
+      // решённые события года по порядку { id, icon, title, choice, month, money, paid, result, lesson, big }; очищается в startYear
+      yearEvents: [],
       stats: { cardYears: 0, cardRateSum: 0, panicSold: 0, scams: 0, interestPaid: 0, interestEarned: 0, investGain: 0, happinessSum: 0, maxCard: 0,
         regimeYears: {}, realDeposit: 1, realStock: 1,
         // валюта (в ценах старта): куплено и продано, число прыжков курса, курс на старте — для урока и balance-sim
@@ -180,6 +182,15 @@
   // Ликвидность для подушки (счастье, предупреждение перед долгом): наличные, фонд, вклад, валюта — без срочных вкладов и облигаций
   const liquidity = (s) => s.cash + s.fund + s.deposit + fxValue(s);
   const netWorth = (s) => assets(s) - totalDebt(s);
+  // Снимок счетов и долгов (для «чем заплачено» у событий): те же слагаемые, что в assets и totalDebt
+  const wallet = (s) => ({ cash: s.cash, fund: s.fund, deposit: s.deposit, fx: fxValue(s), terms: lotsValue(s.terms), bonds: lotsValue(s.bonds),
+    stocks: s.stocks, home: s.home ? s.home.value : 0, card: s.card, loans: s.loans.reduce((a, l) => a + l.balance, 0) });
+  // Разница снимков: только ненулевые ключи, до рубля
+  function walletDiff(a, b) {
+    const out = {};
+    Object.keys(a).forEach((k) => { const d = Math.round(b[k] - a[k]); if (d) out[k] = d; });
+    return out;
+  }
   const kidAge = (s, k) => s.year - k.born;
   const activeKids = (s) => s.kids.filter((k) => kidAge(s, k) < C.kidYears).length;
   const homePrice = (s) => round(C.apartmentPrice * s.houseIndex / 1000) * 1000;
@@ -1402,6 +1413,7 @@
     s.plan = { moves: [], repeated: false };
     s.extraIncome = 0;
     s.benefit = 0;
+    s.yearEvents = [];
     genMacro(s);
     fixedNewYear(s);
     rollEvents(s);
@@ -1467,6 +1479,8 @@
     const c = list[index];
     if (!c || c.disabled) return null;
     const cardBefore = s.card;
+    // снимок до решения: деньги события и «чем заплачено»; доход семьи — для признака «крупное» (RNG не тратится)
+    const before = wallet(s), worthBefore = netWorth(s), income = budget(s).income;
     const w = s.when[e.id];
     resolving = e.id;
     laneMonth = s.phase === 'live' ? Math.max(w ? w.month : s.cursor, s.cursor) : null;
@@ -1486,7 +1500,12 @@
     if (s.phase === 'news' && !s.pending.some(isNews)) s.phase = 'plan';
     log(s, `${e.title}: ${c.label.replace(/\s*\(.*\)$/, '')}.`, 'event');
     const lesson = typeof e.lesson === 'function' ? e.lesson(s, g, p) : e.lesson;
-    return { id: e.id, title: e.title, icon: e.icon, result, lesson };
+    const moneyOf = Math.round(netWorth(s) - worthBefore), paid = walletDiff(before, wallet(s));
+    const big = moneyOf !== 0 && Math.abs(moneyOf) >= C.bigEventShare * Math.max(0, income);
+    const rec = { id: e.id, icon: e.icon || '•', title: e.title, choice: c.label.replace(/\s*\(.*\)$/, ''), month,
+      money: moneyOf, paid, result, lesson: lesson || '', big };
+    s.yearEvents.push(rec);
+    return { id: e.id, title: e.title, icon: e.icon, result, lesson, money: moneyOf, paid, big, month, index: s.yearEvents.length - 1 };
   }
 
   // Истечение ложной срочности: безопасный вариант и текст истечения. Не ложная срочность — null.
@@ -1499,6 +1518,7 @@
     if (!r) return null;
     r.result += ' ' + e.timeoutText;
     r.timedOut = true;
+    s.yearEvents[r.index].result = r.result;
     return r;
   }
 
@@ -1851,7 +1871,10 @@
     const lost = full ? lostBy(care(s, { kids: true })) : 0;
     const lostParents = Math.max(0, lostAll - lost);
     const nw0 = netWorth(s) / s.priceIndex;
-    const rep = { age: s.age, year: s.year, budget: b, macro: Object.assign({}, m), notes: [] };
+    // события года — копия до startYear следующего года; total — сумма денег событий
+    const events = s.yearEvents.slice();
+    const rep = { age: s.age, year: s.year, budget: b, macro: Object.assign({}, m), notes: [],
+      events, eventsMoney: events.reduce((a, x) => a + x.money, 0) };
 
     // шаг 1 — бюджет выше; шаг 2: кредиты
     let loanInterest = 0;
@@ -2546,7 +2569,8 @@
     bondYield, bondPrice, fixedRates, pay, payHeavy, payOut, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,
     // лента года: переход к ленте, бегунок, ближайшая остановка, истечение ложной срочности
     liveYear, advance, nextStop, timeoutEvent,
-    netWorth, totalDebt, consumerDebt, assets, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,
+    // wallet — снимок счетов и долгов (ключи как у paid событий года)
+    netWorth, totalDebt, consumerDebt, assets, wallet, homePrice, maxConsumerLoan, activeKids, monthSpend, annuity,
     // чтение без изменения состояния (проверки в Node): шанс развода года, раздел, цель счастья
     divorceChance, divorceQuote, happinessTarget: (s) => happinessTarget(s, budget(s)),
     // здоровье: шансы года, доли исходов лечения, последствия утраты, взнос страховки жизни

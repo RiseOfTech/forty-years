@@ -120,6 +120,8 @@ function legacyMain() {
 
 // ---------- Обычный прогон: страны × сценарии × боты ----------
 const D = globalThis.GameData;
+// ключи «чем заплачено», где рост — это долг (кредитка, кредиты)
+const DEBT_KEYS = new Set(D.TIMELINE_TEXT.debtKeys);
 const COUNTRY_IDS = Object.keys(D.COUNTRIES);
 const START_IDS = Object.keys(D.STARTS);
 const BAD = new Set(D.BAD_REGIMES);
@@ -614,7 +616,7 @@ function playGame(botName, country, start, seed) {
   const bot = BOTS[botName];
   const s = E.newGame(seed, { country, start, difficulty: bot.difficulty || 'novice' });
   const ctx = { courses: 0, jobs: 0, outUntil: 0, regimes: [], events: 0, familyEvents: 0, years: 0, kidHint: 0,
-    load: { news: 0, dec: 0, toast: 0, dec3: 0, now2: 0, plan: 0, planRep: 0, plan3: 0 } };
+    load: { news: 0, dec: 0, toast: 0, big: 0, dec3: 0, now2: 0, plan: 0, planRep: 0, plan3: 0 } };
   const where = `${botName}/${country}/${start}/сид ${seed}`;
   const fail = (age, msg) => { throw new Error(`Нарушена целостность: бот ${botName}, страна ${country}, сценарий ${start}, сид ${seed}, возраст ${age}: ${msg}`); };
   let guard = 0;
@@ -622,7 +624,14 @@ function playGame(botName, country, start, seed) {
     if (guard++ > 10) throw new Error(`${where}/возраст ${s.age}: зациклились события`);
     const idx = bot.event ? bot.event(s, ev) : pickSafe(ev, bot.prefer);
     ctx.events++; if (FAMILY_EVENTS.has(ev.id)) ctx.familyEvents++;
-    if (!E.resolveEvent(s, idx, ev.id)) throw new Error(`${where}/возраст ${s.age}: не удалось решить событие ${ev.id}`);
+    const r = E.resolveEvent(s, idx, ev.id);
+    if (!r) throw new Error(`${where}/возраст ${s.age}: не удалось решить событие ${ev.id}`);
+    // события года: запись есть, деньги события = рост активов − рост долгов (каждый ключ округлён до рубля)
+    const rec = s.yearEvents[s.yearEvents.length - 1];
+    if (!rec || rec.id !== ev.id || rec.money !== r.money) fail(s.age, `нет записи события года ${ev.id}`);
+    const sum = Object.keys(r.paid).reduce((a, k) => a + (DEBT_KEYS.has(k) ? -r.paid[k] : r.paid[k]), 0);
+    if (!isFinite(r.money) || Math.abs(sum - r.money) > 10) fail(s.age, `событие ${ev.id}: деньги ${r.money}, по источникам ${sum}`);
+    return r;
   };
   ctx.y1 = []; ctx.y10 = [];
   while (!s.over) {
@@ -663,7 +672,9 @@ function playGame(botName, country, start, seed) {
       if (!(stop >= c0 && stop <= 12 && stop <= Math.max(at, c0))) fail(age, `бегунок ${c0} → ${stop}, событие ${ev.id} в ${ev.month}, срок ${ev.deadline}`);
       if (ev.kind === 'toast') ctx.load.toast++; else dec++;
       if (ev.kind === 'now') now++;
-      solve(ev);
+      const r = solve(ev);
+      // крупное уведомление — остановка ленты окном (year-events-recap)
+      if (ev.kind === 'toast' && r.big) ctx.load.big++;
     }
     if (E.advance(s, 12) !== 12) fail(age, `бегунок не дошёл до декабря: ${s.cursor}`);
     ctx.load.dec += dec;
@@ -787,7 +798,7 @@ function runCountry(country, start, runs, seed) {
   const events = { perYear: all.reduce((a, g) => a + g.ctx.events, 0) / years, family: all.reduce((a, g) => a + g.ctx.familyEvents, 0) / years };
   // нагрузка событиями на ленте (базовые боты): новости, решения (без уведомлений) и уведомления в год, доли тяжёлых лет
   const L = (k) => all.reduce((a, g) => a + g.ctx.load[k], 0) / years;
-  const load = { news: L('news'), dec: L('dec'), toast: L('toast'), dec3: L('dec3'), now2: L('now2'), plan: L('plan'), planRep: L('planRep'), plan3: L('plan3') };
+  const load = { news: L('news'), dec: L('dec'), toast: L('toast'), big: L('big'), dec3: L('dec3'), now2: L('now2'), plan: L('plan'), planRep: L('planRep'), plan3: L('plan3') };
   const family = familyFull(country);
   return { rows, best, runs, events, load, fxLoad, fxStats, fixedLoad, fixedStats, taxStats, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
     parents: family ? parentStats(all) : null,
@@ -884,7 +895,7 @@ function printCountry(id, start, r) {
   if (start === 'graduate') {
     const n = (x) => x.toFixed(2).replace('.', ','), p = (x) => (x * 100).toFixed(1).replace('.', ',') + '%';
     const L = r.load;
-    console.log(`нагрузка (базовые боты, вне критериев): новостей в год ${n(L.news)}, решений на ленте ${n(L.dec)}, уведомлений ${n(L.toast)}; ` +
+    console.log(`нагрузка (базовые боты, вне критериев): новостей в год ${n(L.news)}, решений на ленте ${n(L.dec)}, уведомлений ${n(L.toast)}, из них крупных ${n(L.big)}; ` +
       `лет с ≥3 решениями ${p(L.dec3)}, лет с ≥2 «сейчас» ${p(L.now2)}`);
     console.log(`нагрузка планирования (базовые боты, вне критериев): решений за ход ${n(L.plan)} без повтора, ${n(L.planRep)} с «Как в прошлом году»; ` +
       `ходов с >3 решениями с повтором ${p(L.plan3)} (ориентир ≤ 3 за ход)`);

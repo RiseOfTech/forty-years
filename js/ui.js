@@ -3,10 +3,10 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v14';
-  // Состояние интерфейса рядом с сохранением: открытое окно события, уведомления года (для журнала), панель «Портфель».
-  // Окно сделки (срочный вклад, облигации) сюда не пишется: после перезагрузки его нет.
-  const UI_KEY = 'forty-years-ui-v14';
+  const SAVE_KEY = 'forty-years-save-v15';
+  // Состояние интерфейса рядом с сохранением: открытое окно события или крупного уведомления, уведомления года (для журнала),
+  // панель «Портфель». Окно сделки (срочный вклад, облигации) сюда не пишется: после перезагрузки его нет.
+  const UI_KEY = 'forty-years-ui-v15';
   const PT = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT;
   // Панель «Портфель» новой партии: раскрыта, все группы раскрыты
   const panelDefault = () => ({ open: true, closed: {} });
@@ -16,9 +16,10 @@
   // setup — выбор на стартовом экране; setupOpen — стартовый экран открыт поверх партии;
   // лента: playing — бегунок идёт, openId / openForced — открытое окно события (forced — остановка, закрыть без выбора нельзя),
   // marks — значки решённых событий года на ленте, notes — уведомления (результат с уроком) для журнала;
-  // panel — панель «Портфель»: open — раскрыта, closed[groupId] — группа свёрнута
+  // panel — панель «Портфель»: open — раскрыта, closed[groupId] — группа свёрнута;
+  // bigNotice — открытое окно крупного уведомления { i: индекс в S.yearEvents, text: текст события } (событие уже решено)
   const ui = { amount: '', down: '', loan: '', setup: null, setupOpen: false,
-    playing: false, openId: null, openForced: false, marks: [], notes: [], notice: null, panel: panelDefault() };
+    playing: false, openId: null, openForced: false, marks: [], notes: [], bigNotice: null, panel: panelDefault() };
 
   const $ = (sel) => document.querySelector(sel);
   const app = $('#app'), modal = $('#modal'), modalCard = $('#modal-card'), toastEl = $('#toast');
@@ -34,13 +35,13 @@
   function save() {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(S));
-      localStorage.setItem(UI_KEY, JSON.stringify({ seed: S.seed, year: S.year, open: ui.openId, forced: ui.openForced, marks: ui.marks, notes: ui.notes, panel: ui.panel }));
+      localStorage.setItem(UI_KEY, JSON.stringify({ seed: S.seed, year: S.year, open: ui.openId, forced: ui.openForced, marks: ui.marks, notes: ui.notes, big: ui.bigNotice, panel: ui.panel }));
     } catch (e) { /* приватный режим */ }
   }
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 14 ? s : null;
+      return s && s.version === 15 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -52,6 +53,9 @@
     ui.marks = same && u.year === s.year && Array.isArray(u.marks) ? u.marks : [];
     ui.openId = same && u.year === s.year && s.pending.includes(u.open) ? u.open : null;
     ui.openForced = !!(ui.openId && u.forced);
+    // крупное уведомление, на котором остановилась лента: то же событие года (уже оплачено)
+    const big = same && u.year === s.year && s.phase === 'live' && u.big && typeof u.big === 'object' ? u.big : null;
+    ui.bigNotice = big && s.yearEvents && s.yearEvents[big.i] ? { i: big.i, text: String(big.text || '') } : null;
     // панель «Портфель» — как её оставили в этой партии
     const p = same && u.panel && typeof u.panel === 'object' ? u.panel : null;
     ui.panel = p ? { open: !!p.open, closed: p.closed && typeof p.closed === 'object' ? p.closed : {} } : panelDefault();
@@ -84,20 +88,25 @@
     S = E.newGame(undefined, ui.setup);
     ui.amount = ui.down = ui.loan = '';
     ui.setupOpen = false;
-    ui.openId = null; ui.openForced = false; ui.marks = []; ui.notes = []; ui.panel = panelDefault();
+    ui.openId = null; ui.openForced = false; ui.marks = []; ui.notes = []; ui.bigNotice = null; ui.panel = panelDefault();
     save(); render();
     window.scrollTo(0, 0);
   }
 
-  // ---------- Тост ----------
-  let toastTimer = null;
+  // ---------- Тосты: стопка до трёх, у каждого свой таймер ----------
+  const TOAST_MAX = 3, TOAST_MS = 2600;
+  function pushToast(el, onClick) {
+    while (toastEl.children.length >= TOAST_MAX) toastEl.firstElementChild.remove();
+    toastEl.appendChild(el);
+    setTimeout(() => el.remove(), TOAST_MS);
+    if (onClick) el.addEventListener('click', () => { el.remove(); onClick(); });
+  }
   function toast(res) {
     if (!res || !res.msg) return;
-    ui.notice = null; toastEl.title = '';
-    toastEl.textContent = res.msg;
-    toastEl.className = 'toast ' + (res.ok ? 'ok' : 'fail');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2600);
+    const el = document.createElement('div');
+    el.className = 'toast ' + (res.ok ? 'ok' : 'fail');
+    el.textContent = res.msg;
+    pushToast(el);
   }
 
   // ---------- Модалки ----------
@@ -780,6 +789,13 @@
         ui.marks.push({ month: S.cursor, icon: r.icon || '•' });
         ui.notes.unshift({ age: S.log[0].age, text: S.log[0].text, r });
         if (ui.notes.length > 30) ui.notes.length = 30;
+        // крупное (признак — из движка): лента стоит, пока не нажата «Понятно»; окно переживает перезагрузку
+        if (r.big) {
+          stopLane();
+          ui.bigNotice = { i: r.index, text: ev.text };
+          save(); render(); showBigNotice();
+          return;
+        }
         save(); render(); showNotice(r);
       }
       laneTimer = setTimeout(step, 500);
@@ -789,21 +805,40 @@
     showEvent(ev.id, true);
   }
 
-  // Уведомление: всплывает на 2,6 с, нажатие открывает результат с уроком
+  // Уведомление: всплывает на 2,6 с рядом с прежними, нажатие открывает результат с уроком
   function showNotice(r) {
-    ui.notice = r;
-    toastEl.innerHTML = `<span class="notice-ic">${r.icon || '•'}</span><span><b>${esc(r.title)}</b> ${r.text ? rich(r.text) + ' ' : ''}${rich(r.result)}</span>`;
-    toastEl.className = 'toast notice';
-    toastEl.title = T.toastHint;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastEl.classList.add('hidden'); ui.notice = null; }, 2600);
+    const el = document.createElement('div');
+    el.className = 'toast notice';
+    el.title = T.toastHint;
+    el.innerHTML = `<span class="notice-ic">${r.icon || '•'}</span><span><b>${esc(r.title)}</b> ${r.text ? rich(r.text) + ' ' : ''}${rich(r.result)}</span>`;
+    pushToast(el, () => { if (S.phase === 'live') pauseLane(); showEventResult(r); });
+  }
+
+  // «−70 тыс ₽» и «Чем заплачено: …» — подписи и разбор источников из data.js (TIMELINE_TEXT.paidText)
+  const paidLine = (x) => T.paidText(x.paid, x.money);
+
+  // Окно крупного уведомления: событие уже решено и оплачено (запись S.yearEvents), «Понятно» — лента дальше
+  function showBigNotice() {
+    const x = ui.bigNotice && S.yearEvents[ui.bigNotice.i];
+    if (!x) { ui.bigNotice = null; closeModal(); return; }
+    const paid = paidLine(x);
+    openModal(`
+      <div class="ev-icon">${x.icon}</div>
+      <div class="ev-age">${x.month ? MONTHS[x.month].name + ' · ' : ''}тебе ${S.age}</div>
+      <h2>${esc(x.title)}</h2>
+      ${ui.bigNotice.text ? `<p>${rich(ui.bigNotice.text)}</p>` : ''}
+      <div class="big-money ${x.money >= 0 ? 'pos' : 'neg'}">${signed(x.money)}</div>
+      ${paid ? `<div class="big-paid">${esc(paid)}</div>` : ''}
+      <p>${rich(x.result)}</p>
+      ${x.lesson ? `<div class="lesson"><div class="lesson-h">📘 Урок</div>${rich(x.lesson)}</div>` : ''}
+      <button class="btn btn-primary btn-big" data-modal="bigOk">${esc(T.bigOk)}</button>`);
   }
 
   function finishYear() {
     stopLane();
     const rep = E.endYear(S);
     if (!rep) return;
-    ui.marks = []; ui.openId = null; ui.openForced = false;
+    ui.marks = []; ui.openId = null; ui.openForced = false; ui.bigNotice = null;
     save();
     if (!S.over) render();
     showYearReport(rep);
@@ -815,6 +850,13 @@
     const stockTotal = (1 + m.stockShock) * (1 + m.stockReturn) - 1;
     const r = (label, v, cls) => `<div class="row ${cls || ''}"><span class="row-label">${label}</span><span class="row-value">${v}</span></div>`;
     const notes = rep.notes.map((n) => `<li>${esc(n)}</li>`).join('');
+    // «Что случилось»: события года по порядку (месяц или «новости года», сумма, чем заплачено) — числа из rep.events
+    const recap = (rep.events || []).map((x) => {
+      const paid = paidLine(x);
+      return `<li><span class="recap-m">${esc(x.month ? MONTHS[x.month].short : T.newsMonth)}</span><span class="recap-ic">${x.icon}</span>
+        <span class="recap-t"><b>${esc(x.title)}</b>${x.choice ? ` · ${esc(x.choice)}` : ''}${paid ? `<small>${esc(paid)}</small>` : ''}</span>
+        <span class="recap-v ${x.money >= 0 ? 'pos' : 'neg'}">${x.money ? signed(x.money) : ''}</span></li>`;
+    }).join('');
     openModal(`
       <div class="ev-age">Тебе было ${rep.age}</div>
       <h2>Итоги года</h2>
@@ -831,9 +873,11 @@
           ${rep.termInt ? r(FT.report.terms, '+' + money(rep.termInt), 'inc') : ''}
           ${rep.coupons ? r(FT.report.coupons, '+' + money(rep.coupons), 'inc') : ''}
           ${rep.bondGain ? r(FT.report.bonds, signed(rep.bondGain), rep.bondGain >= 0 ? 'inc' : 'exp') : ''}
+          ${rep.eventsMoney ? r(esc(T.recapLine), signed(rep.eventsMoney), rep.eventsMoney >= 0 ? 'inc' : 'exp') : ''}
           ${rep.cardInt ? r('Проценты по кредитке', '−' + money(rep.cardInt), 'exp danger') : ''}
           ${rep.tax && (rep.tax.total >= 1 || rep.tax.saved >= 1) ? r(`${esc(D.TAX_TEXT.report(rep.tax))}<br><small>${esc(D.TAX_TEXT.detail(rep.tax))}</small>`, '−' + money(rep.tax.total), 'exp') : ''}
         </div>
+        ${recap ? `<div class="recap"><div class="lane-h">${esc(T.recapTitle)}</div><ul class="recap-list">${recap}</ul></div>` : ''}
         <div class="eco">
           <div><span>Инфляция</span><b>${pct(m.inflation)}</b></div>
           <div><span>Зарплата</span><b class="${rep.salaryChange >= m.inflation ? 'pos' : 'neg'}">${signed2(rep.salaryChange)}</b></div>
@@ -924,6 +968,7 @@
         ui.setupOpen = false;
         render(); window.scrollTo(0, 0);
         if (S.phase === 'news') showNextEvent();
+        else if (S.phase === 'live' && ui.bigNotice) showBigNotice();
         else if (S.phase === 'live' && ui.openId) showEvent(ui.openId, ui.openForced);
         break;
       }
@@ -1014,6 +1059,7 @@
         else closeModal();
         break;
       case 'later': ui.openId = null; ui.openForced = false; closeModal(); playLane(); break;
+      case 'bigOk': ui.bigNotice = null; save(); closeModal(); playLane(); break;
       case 'afterReport':
         if (S.over) { renderFinal(); window.scrollTo(0, 0); }
         else showNextEvent();
@@ -1034,18 +1080,10 @@
   // «Закрыть» у словаря и домохозяйства: если под ними было окно события, оно открывается снова
   function onClose() {
     if (S && !S.over && S.phase === 'news') showNextEvent();
+    else if (S && !S.over && S.phase === 'live' && ui.bigNotice) showBigNotice();
     else if (S && !S.over && ui.openId && S.pending.includes(ui.openId)) showEvent(ui.openId, ui.openForced);
     else closeModal();
   }
-
-  // Нажатие на уведомление — результат с уроком (лента на паузе)
-  toastEl.addEventListener('click', () => {
-    const r = ui.notice;
-    if (!r) return;
-    toastEl.classList.add('hidden'); ui.notice = null;
-    if (S.phase === 'live') pauseLane();
-    showEventResult(r);
-  });
 
   // Переключатели семьи на экране «Домохозяйство»: окно вне #app, поэтому свой обработчик только для трёх действий
   modal.addEventListener('click', (e) => {
