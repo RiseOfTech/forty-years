@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Макет: зарубежный брокер на «Инвесторе» — Сорок лет</title>
+<!-- Макет change add-foreign-broker (по образцу compact-main-screen.html). Основной экран не меняется:
+     новое — строка «Зарубежный индекс» в группе «Рост» окна «Портфель» и строка «Зарубежный брокер» в окне «Экономика».
+     Партия: Хроническая, «Инвестор», «Поздний старт», позиции во всех группах. Кнопка «линия экрана» — граница 1280×640. -->
+<style>
+  :root {
+    --bg: #f3efe8; --card: #fdfcf7; --line: #e7e2d8; --ink: #22201c; --mute: #7a756b;
+    --green: #2e7d5b; --green-soft: #e3f1e9; --red: #c0392b; --amber: #f7ecd6; --amber-line: #d9a441;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; min-height: 640px; position: relative; }
+  button { font: inherit; cursor: pointer; }
+  .mute { color: var(--mute); } .pos { color: var(--green); } .neg { color: var(--red); }
+  .q { display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--line); font-size: 10px; color: var(--mute); vertical-align: 1px; }
+  .btn { border: 1px solid var(--line); background: var(--card); border-radius: 9px; padding: 7px 12px; font-weight: 600; }
+  .btn-primary { background: var(--green); color: #fff; border-color: var(--green); }
+  .btn-sm { padding: 3px 9px; font-size: 12px; font-weight: 500; border-radius: 7px; }
+  .screen { padding: 14px 20px; color: var(--mute); }
+  .screen h1 { font-size: 17px; color: var(--ink); margin: 0 0 6px; }
+
+  .modal { position: fixed; inset: 0; background: rgba(34,32,28,.38); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+  .modal.on { display: flex; }
+  .sheet { background: var(--card); border-radius: 16px; width: 560px; max-width: 100%; max-height: 92vh; overflow: auto; padding: 14px 18px; box-shadow: 0 12px 40px rgba(0,0,0,.18); }
+  .sheet.narrow { width: 440px; }
+  .sheet-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .sheet-head h2 { margin: 0; font-size: 18px; }
+  .x { border: 0; background: none; font-size: 22px; color: var(--mute); line-height: 1; }
+  .amount { display: flex; gap: 6px; align-items: center; background: #f6f3ec; border-radius: 10px; padding: 7px; margin-bottom: 8px; position: sticky; top: -14px; z-index: 1; }
+  .amount input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: inherit; font-size: 15px; background: #fff; }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: #fff; border-radius: 14px; padding: 3px 8px; font-size: 11.5px; }
+  .grp { border: 1px solid var(--line); border-radius: 11px; margin-bottom: 6px; }
+  .grp-h { display: flex; justify-content: space-between; padding: 5px 10px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--mute); font-weight: 600; }
+  .grp-h b { color: var(--ink); letter-spacing: 0; font-size: 13px; }
+  .pos-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 4px 10px; border-top: 1px solid var(--line); }
+  .pos-row small { display: block; color: var(--mute); font-size: 11.5px; }
+  .pos-row .v { text-align: right; font-weight: 600; white-space: nowrap; }
+  .pos-row .v small { font-weight: 400; }
+  .pos-row .acts { display: flex; gap: 4px; }
+  .pos-row.new { background: #fbf6e8; }
+  .rows .row { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; }
+  .rows .row + .row { border-top: 1px solid var(--line); }
+  .rows .row.new { background: #fbf6e8; }
+  .rows .wrap { text-align: right; max-width: 60%; }
+  .regime { background: var(--green-soft); color: var(--green); display: flex; justify-content: space-between; border-radius: 8px; padding: 5px 8px; font-size: 12px; margin-bottom: 4px; }
+  .regime.bad { background: #f8e3df; color: var(--red); }
+  .eco { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0 10px; }
+  .eco div { background: #f6f3ec; border-radius: 8px; padding: 5px 8px; font-size: 12px; color: var(--mute); }
+  .eco div b { display: block; color: var(--ink); font-size: 14px; }
+  .fam-h { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--mute); margin-top: 8px; }
+  .sub { color: var(--mute); font-size: 12.5px; margin: 2px 0 6px; }
+  .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 9px 14px; border-radius: 10px; font-size: 13px; display: none; z-index: 20; max-width: 90vw; }
+  .toast.on { display: block; }
+  .fold { position: absolute; left: 0; right: 0; top: 640px; border-top: 2px dashed var(--red); pointer-events: none; display: none; z-index: 50; }
+  .fold span { position: absolute; right: 8px; top: -18px; font-size: 11px; color: var(--red); background: var(--bg); padding: 0 4px; }
+  body.show-fold .fold { display: block; }
+  .mock-bar { position: fixed; right: 10px; bottom: 10px; display: flex; gap: 6px; z-index: 30; }
+</style>
+</head>
+<body>
+<div class="screen">
+  <h1>Основной экран — без изменений (см. compact-main-screen.html)</h1>
+  Хроническая · «Инвестор» · «Поздний старт», 36 лет. Новое на «Инвесторе» — только в окнах ниже.
+  <p><button class="btn btn-primary" data-open="pf">Портфель →</button> <button class="btn" data-open="eco">Экономика: Подробнее →</button></p>
+</div>
+
+<div class="modal on" id="pf"><div class="sheet">
+  <div class="sheet-head"><h2>Портфель</h2><button class="x" data-close>×</button></div>
+  <div class="amount"><span class="mute">Сумма, ₽</span><input value="100 000">
+    <div class="chips"><button class="chip">25%</button><button class="chip">50%</button><button class="chip">все наличные</button><button class="chip">до подушки</button></div></div>
+  <div class="sub">Наличных: 420 тыс ₽ · сумма из поля идёт в выбранную кнопку</div>
+  <div class="grp"><div class="grp-h">Под рукой <b>820 тыс ₽</b></div>
+    <div class="pos-row"><div>💵 Наличные <small>0%</small></div><div class="v">420 тыс ₽</div><div class="acts"></div></div>
+    <div class="pos-row"><div>💧 Фонд ликвидности <span class="q">?</span><small>37,3%</small></div><div class="v">400 тыс ₽ <small class="pos">+38 тыс</small></div><div class="acts"><button class="btn btn-sm">положить</button><button class="btn btn-sm">забрать</button></div></div>
+  </div>
+  <div class="grp"><div class="grp-h">Защита <b>1,61 млн ₽</b></div>
+    <div class="pos-row"><div>🏦 Вклад <span class="q">?</span><small>36,5%</small></div><div class="v">500 тыс ₽ <small class="pos">+41 тыс</small></div><div class="acts"><button class="btn btn-sm">положить</button><button class="btn btn-sm">снять</button></div></div>
+    <div class="pos-row"><div>💱 Валютный счёт <span class="q">?</span><small>2 410 $ · 1 $ = 249 ₽</small></div><div class="v">590 тыс ₽ <small class="pos">+92 тыс</small></div><div class="acts"><button class="btn btn-sm">купить</button><button class="btn btn-sm">продать</button></div></div>
+    <div class="pos-row"><div>🔒 Срочные вклады <span class="q">?</span><small>1 вклад · 39,5%</small></div><div class="v">300 тыс ₽ <small class="pos">+21 тыс</small></div><div class="acts"><button class="btn btn-sm">открыть</button></div></div>
+    <div class="pos-row"><div>📜 Облигации <span class="q">?</span><small>1 выпуск · купон 33,0%</small></div><div class="v">220 тыс ₽ <small class="neg">−6 тыс</small></div><div class="acts"><button class="btn btn-sm">купить</button></div></div>
+  </div>
+  <div class="grp"><div class="grp-h">Рост <b>7,71 млн ₽</b></div>
+    <div class="pos-row"><div>📈 Индекс акций <span class="q">?</span><small>индекс</small></div><div class="v">410 тыс ₽ <small class="pos">+12 тыс</small></div><div class="acts"><button class="btn btn-sm">купить</button><button class="btn btn-sm">продать</button></div></div>
+    <div class="pos-row new"><div>🌍 Зарубежный индекс <span class="q" title="Зарубежный брокер">?</span><small>956 $ · комиссия 3%</small></div><div class="v">219 тыс ₽ <small class="neg">−21 тыс</small></div><div class="acts"><button class="btn btn-sm" data-toast="К брокеру: 100 тыс ₽ → 401 $ (комиссия 3 тыс ₽, спред 1,4 тыс ₽)">купить</button><button class="btn btn-sm" data-toast="От брокера: 401 $ → 100 тыс ₽ Налог по декларации ≈ 1 тыс ₽ спишется в конце года.">продать</button></div></div>
+    <div class="pos-row"><div>🏠 Квартира <span class="q">?</span><small>своя</small></div><div class="v">7,08 млн ₽ <small class="pos">+1,2 млн</small></div><div class="acts"></div></div>
+  </div>
+  <div class="grp"><div class="grp-h">Долги <b>−3,2 млн ₽</b></div>
+    <div class="pos-row"><div>🧾 Ипотека <span class="q">?</span><small>40,0%, 1,35 млн ₽/год</small></div><div class="v">−3,2 млн ₽</div><div class="acts"><button class="btn btn-sm">погасить</button></div></div>
+  </div>
+  <button class="btn btn-primary" style="width:100%" data-close>Готово</button>
+</div></div>
+
+<div class="modal" id="eco"><div class="sheet narrow">
+  <div class="sheet-head"><h2>Экономика</h2><button class="x" data-close>×</button></div>
+  <div class="regime bad"><span>Режим <span class="q">?</span></span><b>Стагфляция · 3-й год</b></div>
+  <div class="sub">Инфляция высокая, рост слабый; зарплаты отстают от цен.</div>
+  <div class="rows">
+    <div class="row"><span>Ключевая ставка <span class="q">?</span></span><b>38,0%</b></div>
+    <div class="row"><span>Вклады</span><b>36,5%</b></div>
+    <div class="row"><span>Ипотека <span class="q">?</span></span><b>40,0%</b></div>
+    <div class="row"><span>Кредитка</span><b>58,0%</b></div>
+    <div class="row"><span>Доллар <span class="q">?</span></span><b>1 $ = 249 ₽ · +31% за год</b></div>
+    <div class="row"><span>Ставки <span class="q">?</span></span><span class="wrap">Фонд 37,3% · Облигации: 1 год 34,2%, 10 лет 22,7%</span></div>
+    <div class="row"><span>Налог <span class="q">?</span></span><span class="wrap">Налог на доход 5%, льготы за долгое владение нет</span></div>
+    <div class="row new"><span>Зарубежный брокер <span class="q" title="Зарубежный брокер">?</span></span><span class="wrap">комиссия 3% · мировой рынок +12% в $ за прошлый год</span></div>
+  </div>
+  <div class="fam-h">Прошлый год</div>
+  <div class="eco"><div>Инфляция <b>31,0%</b></div><div>Акции <b class="neg">−4,0%</b></div><div>Недвижимость <b>+27,0%</b></div><div>Цены с начала <b>×18,40</b></div></div>
+  <button class="btn btn-primary" style="width:100%" data-close>Закрыть</button>
+</div></div>
+
+<div class="toast" id="toast"></div>
+<div class="fold"><span>конец экрана 1280×640 (полезная высота 1280×720)</span></div>
+<div class="mock-bar"><button class="btn btn-sm" id="fold">линия экрана</button></div>
+<script>
+  const $ = (s) => document.querySelector(s);
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if (t.dataset.open) { document.querySelectorAll('.modal').forEach((m) => m.classList.remove('on')); $('#' + t.dataset.open).classList.add('on'); }
+    if (t.hasAttribute('data-close') || t.classList.contains('modal')) document.querySelectorAll('.modal').forEach((m) => m.classList.remove('on'));
+    if (t.dataset.toast) { const x = $('#toast'); x.textContent = t.dataset.toast; x.classList.add('on'); setTimeout(() => x.classList.remove('on'), 2600); }
+    if (t.id === 'fold') document.body.classList.toggle('show-fold');
+  });
+  if (location.hash === '#eco') { $('#pf').classList.remove('on'); $('#eco').classList.add('on'); }
+  if (location.hash.includes('fold')) document.body.classList.add('show-fold');
+</script>
+</body>
+</html>

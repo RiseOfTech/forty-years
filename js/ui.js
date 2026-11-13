@@ -1,12 +1,12 @@
 /* «Сорок лет» — интерфейс. Только отображение и обработка кликов; вся экономика в engine.js. */
 (function () {
   'use strict';
-  const E = window.Engine, D = window.GameData, C = D.CONFIG;
+  const E = window.Engine, D = window.GameData;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v15';
+  const SAVE_KEY = 'forty-years-save-v16';
   // Состояние интерфейса рядом с сохранением: открытое окно события или крупного уведомления, уведомления года (для журнала).
   // Окно «Портфель» с подшагом сделки, окна решений, «Экономики», советов и журнала сюда не пишутся: после перезагрузки их нет.
-  const UI_KEY = 'forty-years-ui-v15';
+  const UI_KEY = 'forty-years-ui-v16';
   const PT = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT, DT = D.DECISION_TEXT, ET = D.ECONOMY_TEXT, ST = D.SCREEN_TEXT;
   const T = D.TIMELINE_TEXT, MONTHS = D.MONTHS;
 
@@ -39,7 +39,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 15 ? s : null;
+      return s && s.version === 16 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -460,32 +460,24 @@
   }
 
   // ---------- Окна «Экономика», советов и журнала ----------
+  // Окно «Экономика» — числа и тексты из Engine.economyView, здесь только вывод
+  const ecoLabel = (x) => `${esc(x.label)}${x.term ? ' ' + q(x.term) : ''}`;
+  const ecoRegime = (R) => `<div class="regime ${R.tone}"><span>${ET.regime} ${q('regime')}</span><b>${esc(R.name)} · ${R.year}-й год</b></div>`;
   function showEconomy() {
-    const m = S.macro, p = S.prevMacro;
-    const R = m.regime && D.REGIMES[m.regime];
-    const fv = E.fxView(S), rv = E.ratesView(S);
-    const line = (label, value) => row(label, value);
-    const stock = p ? (1 + p.stockShock) * (1 + p.stockReturn) - 1 : 0;
-    const prices = S.priceIndex >= 100 ? Math.round(S.priceIndex).toLocaleString('ru-RU') : S.priceIndex.toFixed(2).replace('.', ',');
+    const v = E.economyView(S), L = v.last;
     openModal(`
-      <h2>${ET.title} ${m.crisis ? `<span class="tag bad">${ET.crisis}</span>` : ''}</h2>
-      ${R ? `<div class="regime ${R.tone}"><span>${ET.regime} ${q('regime')}</span><b>${esc(R.name)} · ${m.regimeYear}-й год</b></div><p class="sub">${esc(R.desc)}</p>` : ''}
+      <h2>${esc(v.title)} ${v.crisis ? `<span class="tag bad">${ET.crisis}</span>` : ''}</h2>
+      ${v.regime ? ecoRegime(v.regime) + `<p class="sub">${esc(v.regime.desc)}</p>` : ''}
       <div class="rows">
-        ${line(`${ET.key} ${q('keyRate')}`, pct(m.keyRate))}
-        ${line(ET.deposits, pct(m.depositRate))}
-        ${line(`${ET.mortgage} ${q('mortgage')}`, pct(m.keyRate + C.mortgageSpread))}
-        ${line(ET.card, pct(m.keyRate + C.cardSpread))}
-        ${fv ? line(`${esc(fv.label)} ${q('fx')}`, `${esc(fv.rateText)}${fv.changeText ? ` <small>${esc(fv.changeText)}</small>` : ''}`) : ''}
-        ${rv ? line(`${esc(rv.label)} ${q('bonds')}`, `<span class="wrap">${esc(rv.text)}</span>`) : ''}
-        ${rv && rv.tax ? line(`${esc(rv.tax.label)} ${q('tax')}`, `<span class="wrap">${esc(rv.tax.text)}</span>`) : ''}
+        ${v.rows.map((x) => row(ecoLabel(x), x.wrap ? `<span class="wrap">${esc(x.text)}</span>` : esc(x.text))).join('')}
       </div>
-      ${p ? `<div class="fam-h">${ET.lastH}</div>
+      ${L ? `<div class="fam-h">${ET.lastH}</div>
       <div class="eco">
-        <div><span>${ET.inflation} ${q('inflation')}</span><b>${pct(p.inflation)}</b></div>
-        <div><span>${ET.stocks}</span><b class="${stock >= 0 ? 'pos' : 'neg'}">${signed2(stock)}</b></div>
-        <div><span>${ET.house}</span><b>${signed2(p.houseGrowth)}</b></div>
-        <div><span>${ET.prices}</span><b>×${prices}</b></div>
-      </div>` : `<p class="sub">${esc(ET.first)}</p>`}
+        <div><span>${ET.inflation} ${q('inflation')}</span><b>${pct(L.inflation)}</b></div>
+        <div><span>${ET.stocks}</span><b class="${L.stocks >= 0 ? 'pos' : 'neg'}">${signed2(L.stocks)}</b></div>
+        <div><span>${ET.house}</span><b>${signed2(L.house)}</b></div>
+        <div><span>${ET.prices}</span><b>${esc(L.pricesText)}</b></div>
+      </div>` : `<p class="sub">${esc(v.first)}</p>`}
       <button class="btn btn-primary btn-big" data-modal="close">${ET.close}</button>`, true, 'economy');
   }
   function showAdvice() {
@@ -550,25 +542,17 @@
       </div>`;
   }
 
-  // «Экономика»: режим и 4 плитки ставок года; ипотека (если на плитке доллар), прошлый год и налог — в окне «Подробнее»
+  // «Экономика»: режим и 4 плитки ставок года (Engine.economyView); ипотека (если на плитке доллар), прошлый год, налог
+  // и брокер — в окне «Подробнее»
+  // (четвёртая плитка — курс доллара с «Вкладчика» в стране с валютой, иначе ставка ипотеки; выбирает движок)
   function renderEconomy() {
-    const m = S.macro;
-    const R = m.regime && D.REGIMES[m.regime];
-    const regime = R ? `<div class="regime ${R.tone}"><span>${ET.regime} ${q('regime')}</span><b>${esc(R.name)} · ${m.regimeYear}-й год</b></div>` : '';
-    // четвёртая плитка: курс доллара с «Вкладчика» в стране с валютой (Engine.fxView), иначе ставка ипотеки
-    const fv = E.fxView(S);
-    const fourth = fv
-      ? `<div><span>${esc(fv.label)} ${q('fx')}</span><b>${esc(D.CURRENCY_TEXT.rate(fv.rate))}${fv.changeText ? ` <small>${esc(fv.changeText)}</small>` : ''}</b></div>`
-      : `<div><span>${ET.mortgage}</span><b>${pct(m.keyRate + C.mortgageSpread)}</b></div>`;
+    const v = E.economyView(S);
     return `
       <div class="card"${inert()}>
-        <h2>${ET.title} ${m.crisis ? `<span class="tag bad">${ET.crisis}</span>` : ''} ${linkBtn('economy', ET.more)}</h2>
-        ${regime}
+        <h2>${esc(v.title)} ${v.crisis ? `<span class="tag bad">${ET.crisis}</span>` : ''} ${linkBtn('economy', ET.more)}</h2>
+        ${v.regime ? ecoRegime(v.regime) : ''}
         <div class="eco">
-          <div><span>${ET.key} ${q('keyRate')}</span><b>${pct(m.keyRate)}</b></div>
-          ${fourth}
-          <div><span>${ET.deposits}</span><b>${pct(m.depositRate)}</b></div>
-          <div><span>${ET.card}</span><b>${pct(m.keyRate + C.cardSpread)}</b></div>
+          ${v.tiles.map((t) => `<div><span>${ecoLabel(t)}</span><b>${esc(t.value)}${t.sub ? ` <small>${esc(t.sub)}</small>` : ''}</b></div>`).join('')}
         </div>
       </div>`;
   }
@@ -877,8 +861,7 @@
 
   // ---------- Итоги года ----------
   function showYearReport(rep) {
-    const b = rep.budget, m = rep.macro;
-    const stockTotal = (1 + m.stockShock) * (1 + m.stockReturn) - 1;
+    const b = rep.budget, m = rep.macro, tx = rep.tax;
     const r = (label, v, cls) => `<div class="row ${cls || ''}"><span class="row-label">${label}</span><span class="row-value">${v}</span></div>`;
     const notes = rep.notes.map((n) => `<li>${esc(n)}</li>`).join('');
     // «Что случилось»: события года по порядку (месяц или «новости года», сумма, чем заплачено) — числа из rep.events
@@ -897,16 +880,18 @@
           ${r('Расходы на жизнь', '−' + money(b.expenses), 'exp')}
           ${b.loans ? r('Платежи по кредитам', '−' + money(b.loans), 'exp') : ''}
           ${rep.depInt ? r('Проценты по вкладу', '+' + money(rep.depInt), 'inc') : ''}
-          ${rep.stockGain ? r(`Акции за год (${signed2(stockTotal)})`, signed(rep.stockGain), rep.stockGain >= 0 ? 'inc' : 'exp') : ''}
+          ${rep.stockGain ? r(`Акции за год (${signed2(rep.stockTotal)})`, signed(rep.stockGain), rep.stockGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.homeGain ? r('Квартира подорожала', signed(rep.homeGain), rep.homeGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.fxGain ? r('Валютный счёт по новому курсу', signed(rep.fxGain), rep.fxGain >= 0 ? 'inc' : 'exp') : ''}
+          ${rep.abroadGain ? r(esc(D.BROKER_TEXT.report), signed(rep.abroadGain), rep.abroadGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.fundInt ? r(FT.report.fund, '+' + money(rep.fundInt), 'inc') : ''}
           ${rep.termInt ? r(FT.report.terms, '+' + money(rep.termInt), 'inc') : ''}
           ${rep.coupons ? r(FT.report.coupons, '+' + money(rep.coupons), 'inc') : ''}
           ${rep.bondGain ? r(FT.report.bonds, signed(rep.bondGain), rep.bondGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.eventsMoney ? r(esc(T.recapLine), signed(rep.eventsMoney), rep.eventsMoney >= 0 ? 'inc' : 'exp') : ''}
           ${rep.cardInt ? r('Проценты по кредитке', '−' + money(rep.cardInt), 'exp danger') : ''}
-          ${rep.tax && (rep.tax.total >= 1 || rep.tax.saved >= 1) ? r(`${esc(D.TAX_TEXT.report(rep.tax))}<br><small>${esc(D.TAX_TEXT.detail(rep.tax))}</small>`, '−' + money(rep.tax.total), 'exp') : ''}
+          ${tx && (tx.local >= 1 || tx.saved >= 1) ? r(`${esc(D.TAX_TEXT.report(tx))}<br><small>${esc(D.TAX_TEXT.detail(tx))}</small>`, '−' + money(tx.local), 'exp') : ''}
+          ${tx && tx.decl.total >= 1 ? r(`${esc(D.TAX_TEXT.decl(tx.decl))}<br><small>${esc(D.TAX_TEXT.declDetail(tx.decl))}</small>`, '−' + money(tx.decl.total), 'exp') : ''}
         </div>
         ${recap ? `<div class="recap"><div class="lane-h">${esc(T.recapTitle)}</div><ul class="recap-list">${recap}</ul></div>` : ''}
         <div class="eco">
@@ -1059,7 +1044,7 @@
   });
 
   // Кнопки строк окна «Портфель»: сумма — из поля окна; сделки — подшагом в том же окне
-  const AMOUNT_ACTS = ['deposit', 'withdraw', 'buyFx', 'sellFx', 'buyStocks', 'sellStocks', 'payCard', 'buyFund', 'sellFund'];
+  const AMOUNT_ACTS = ['deposit', 'withdraw', 'buyFx', 'sellFx', 'buyStocks', 'sellStocks', 'payCard', 'buyFund', 'sellFund', 'buyAbroad', 'sellAbroad'];
   function portfolioButton(a, id) {
     const amount = num(ui.amount);
     if (a === 'termDeal' || a === 'bondDeal') { pf.step = a === 'termDeal' ? 'terms' : 'bonds'; pf.term = null; pf.renew = true; return showPortfolio(); }
