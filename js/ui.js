@@ -3,10 +3,10 @@
   'use strict';
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v13';
+  const SAVE_KEY = 'forty-years-save-v14';
   // Состояние интерфейса рядом с сохранением: открытое окно события, уведомления года (для журнала), панель «Портфель».
   // Окно сделки (срочный вклад, облигации) сюда не пишется: после перезагрузки его нет.
-  const UI_KEY = 'forty-years-ui-v13';
+  const UI_KEY = 'forty-years-ui-v14';
   const PT = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT;
   // Панель «Портфель» новой партии: раскрыта, все группы раскрыты
   const panelDefault = () => ({ open: true, closed: {} });
@@ -40,7 +40,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 13 ? s : null;
+      return s && s.version === 14 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -342,6 +342,7 @@
           ${line('Зарплата' + (S.employed < 1 ? ' <small>(неполный год)</small>' : ''), b.salary, '+')}
           ${line('Зарплата партнёра', b.partner, '+')}
           ${line('Возврат долга', b.extra, '+')}
+          ${line(D.SOCIAL_TEXT.row, b.benefit, '+')}
           ${line(`Жизнь (${D.LIFESTYLES[S.lifestyle].name.toLowerCase()})`, b.living, '−')}
           ${line(S.home ? 'Квартира (обслуживание)' : 'Аренда', b.housing, '−')}
           ${line('Дети', b.kids, '−')}
@@ -466,7 +467,7 @@
           <button class="btn" data-act="jobHunt" ${S.cooldowns.job > 0 ? 'disabled' : ''}>${S.cooldowns.job > 0 ? `через ${S.cooldowns.job} г.` : 'Искать'}</button>
         </div>
         <div class="decision">
-          <div><b>🩺 ДМС</b><small>${money(C.insuranceCost * S.priceIndex)} в год. Покрывает ${pct(C.insuranceCover, 0)} расходов на лечение.</small></div>
+          <div><b>🩺 ДМС</b><small>${money(E.dmsCost(S))} в год. Покрывает ${pct(C.insuranceCover, 0)} расходов на лечение.</small></div>
           <button class="btn ${S.insurance ? 'btn-on' : ''}" data-act="insurance">${S.insurance ? 'Включено ✓' : 'Оформить'}</button>
         </div>
         ${renderLifeInsurance()}
@@ -495,10 +496,12 @@
     // ставки фонда и облигаций — с уровня «Вкладчик»; текст из Engine.ratesView
     const rv = E.ratesView(S);
     const rates = rv ? `<div class="regime fx"><span>${esc(rv.label)} ${q('bonds')}</span><b>${esc(rv.text)}</b></div>` : '';
+    // налог на доход от вложений и льгота — с «Вкладчика» в стране с налогом; текст из Engine.ratesView
+    const tax = rv && rv.tax ? `<div class="regime fx"><span>${esc(rv.tax.label)} ${q('tax')}</span><b>${esc(rv.tax.text)}</b></div>` : '';
     return `
       <div class="card">
         <h2>Экономика ${m.crisis ? '<span class="tag bad">кризис</span>' : ''}</h2>
-        ${regime}${fx}${rates}
+        ${regime}${fx}${rates}${tax}
         <div class="eco">
           <div><span>Ключевая ставка ${q('keyRate')}</span><b>${pct(m.keyRate)}</b></div>
           <div><span>Вклады</span><b>${pct(m.depositRate)}</b></div>
@@ -829,6 +832,7 @@
           ${rep.coupons ? r(FT.report.coupons, '+' + money(rep.coupons), 'inc') : ''}
           ${rep.bondGain ? r(FT.report.bonds, signed(rep.bondGain), rep.bondGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.cardInt ? r('Проценты по кредитке', '−' + money(rep.cardInt), 'exp danger') : ''}
+          ${rep.tax && (rep.tax.total >= 1 || rep.tax.saved >= 1) ? r(`${esc(D.TAX_TEXT.report(rep.tax))}<br><small>${esc(D.TAX_TEXT.detail(rep.tax))}</small>`, '−' + money(rep.tax.total), 'exp') : ''}
         </div>
         <div class="eco">
           <div><span>Инфляция</span><b>${pct(m.inflation)}</b></div>
