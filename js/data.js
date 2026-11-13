@@ -63,6 +63,9 @@
     safeWithdrawal: 0.04,
     twinRate: 0.15,
     eventChance: 0.7,
+    // Крупное событие: |деньги события| ≥ bigEventShare × годовой доход семьи — уведомление останавливает ленту окном
+    // (порог интерфейса, экономику не меняет; подбор — BALANCE.md, year-events-recap)
+    bigEventShare: 0.05,
     macro: {
       baseInflation: 6,   // %
       crisisChance: 0.09,
@@ -704,6 +707,32 @@
     later: 'Ответить позже',
     countdown: (sec) => `Решай быстрее: ${sec} с`,
     toastHint: 'Нажми, чтобы прочитать урок',
+    // События года (year-events-recap): подписи источников оплаты (ключи — как в Engine.wallet)
+    paid: { cash: 'наличные', fund: 'фонд', deposit: 'вклад', fx: 'валютный счёт', terms: 'срочные вклады', bonds: 'облигации', stocks: 'акции', home: 'квартира', card: 'кредитка', loans: 'кредиты' },
+    debtKeys: ['card', 'loans'],
+    recapTitle: 'Что случилось',
+    recapLine: 'События года',
+    newsMonth: 'новости года',
+    paidFrom: 'Чем заплачено',
+    paidDebt: 'в долг',
+    paidGot: 'Куда пришло',
+    bigOk: 'Понятно',
+    // «наличные 50 тыс ₽, вклад 20 тыс ₽ · в долг: кредитка 20 тыс ₽» — только ушедшее с активов и выросший долг;
+    // при плюсе события — куда пришли деньги. Пустая строка, если показывать нечего.
+    paidText(paid, total) {
+      const T = TIMELINE_TEXT, out = [], debt = [], got = [];
+      Object.keys(T.paid).forEach(k => {
+        const v = paid && paid[k];
+        if (!v) return;
+        if (T.debtKeys.includes(k)) { if (v > 0) debt.push(T.paid[k] + ' ' + money(v)); }
+        else if (v < 0) out.push(T.paid[k] + ' ' + money(-v));
+        else got.push(T.paid[k] + ' ' + money(v));
+      });
+      if (total > 0) return got.length ? T.paidGot + ': ' + got.join(', ') : '';
+      const debtText = debt.length ? T.paidDebt + ': ' + debt.join(', ') : '';
+      if (!out.length) return debtText ? debtText[0].toUpperCase() + debtText.slice(1) : '';
+      return T.paidFrom + ': ' + out.join(', ') + (debtText ? ' · ' + debtText : '');
+    },
   };
   const SCAM_SECONDS = 15;   // отсчёт ложной срочности в окне (время интерфейса, не экономика)
 
