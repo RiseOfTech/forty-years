@@ -381,6 +381,31 @@ function screenCheck(s) {
   return null;
 }
 
+// Представления экрана-пульта (compact-main-screen): доходность портфеля и инфляция, плитки и окна крупных решений
+// (квартира: 0, минимум, цена; кредит: 0, 10 тыс, лимит, лимит × 2), цены уровней жизни — все числа конечные,
+// а состояние партии и поток RNG после чтений те же (снимок JSON до и после)
+function finiteDeep(o, path) {
+  if (typeof o === 'number') return Number.isFinite(o) ? null : `${path} = ${o}`;
+  if (o && typeof o === 'object') {
+    for (const k of Object.keys(o)) { const r = finiteDeep(o[k], `${path}.${k}`); if (r) return r; }
+  }
+  return null;
+}
+function viewsCheck(s) {
+  const snap = JSON.stringify(s);
+  const p = E.portfolio(s);
+  const views = { yield: p.yield, card: { working: p.working, cashIdle: p.cashIdle, shares: p.shares }, tiles: E.decisions(s), levels: E.lifestyles(s) };
+  if (!Number.isFinite(p.yield.rate) || !Number.isFinite(p.yield.inflation)) return `экран: доходность ${p.yield.rate}, инфляция ${p.yield.inflation}`;
+  const price = E.homePrice(s), max = E.maxConsumerLoan(s);
+  [0, Math.ceil(price * E.CONFIG.minDown), price].forEach((a, i) => { views['home' + i] = E.decisionView(s, 'home', { amount: a }); });
+  [0, 10000, max, max * 2].forEach((a, i) => { views['loan' + i] = E.decisionView(s, 'loan', { amount: a }); });
+  ['course', 'job', 'dms', 'life'].forEach((id) => { views[id] = E.decisionView(s, id, {}); });
+  const bad = finiteDeep(views, 'экран');
+  if (bad) return bad;
+  if (JSON.stringify(s) !== snap) return 'экран: чтения представлений изменили состояние или RNG';
+  return null;
+}
+
 // Общая разумная политика событий: отказ от сомнительного, без лишних трат и кредитов
 // здоровье: платная клиника или ДМС, выплата после утраты — на вклад, малыш без партнёра — няня
 // родители: помощь «как обычно», всплески частично, уход — сиделка, помощь со взносом принимают, родителям партнёра — частично
@@ -655,6 +680,9 @@ function playGame(botName, country, start, seed) {
     } finally { counter.stop(); }
     planLoad(s, ctx, news + counter.n);
     ctx.years++;
+    // представления экрана-пульта при планировании — каждый ход
+    const vc = viewsCheck(s);
+    if (vc) fail(age, vc);
     // экран «Домохозяйство» и подсказка о детях — по бюджету после планирования
     if (s.household) {
       const sc = screenCheck(s);
