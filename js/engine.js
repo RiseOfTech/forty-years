@@ -2334,7 +2334,9 @@
       far: !P.near,
       // переключатель помощи — только бедным и средним; обеспеченным вместо него «помощь не нужна»
       help: P.state === 'help' && P.wealth !== 'rich' ? helpToggle(s) : null,
-      noHelp: P.state === 'help' && P.wealth === 'rich' ? T.noHelp : null };
+      noHelp: P.state === 'help' && P.wealth === 'rich' ? T.noHelp : null,
+      // уровень помощи для карточки «Семья» (переключатель — только на экране «Домохозяйство»)
+      helpText: P.state !== 'help' ? null : P.wealth === 'rich' ? T.noHelp : FP.help[P.help].name.toLowerCase() };
   }
   // Пометка статьи «Родители»: уровень помощи или вид ухода, помощь брата или сестры
   function parentsNote(s) {
@@ -2486,12 +2488,182 @@
       return { id: g.id, name: g.name, total: list.reduce((a, r) => a + r.value, 0), rows: list };
     });
     const moves = s.lastPlan.map((x) => ({ act: x.act, share: x.share, label: moveLabel(T.moves, x) }));
+    // карточка «Капитал и портфель»: доли групп от активов, «Работает» (активы без наличных), «Лежит без дела» (наличные)
+    const shares = {};
+    groups.forEach((g) => { if (g.id !== 'debt') shares[g.id] = total > 0 ? g.total / total : 0; });
     return {
       total, debt, net: total - debt, real: (total - debt) / s.priceIndex, cash: s.cash,
+      cashIdle: s.cash, working: total - s.cash, shares,
       gainYear: s.gains.year, gainAll, groups,
       repeat: { can: !live && !s.over && !s.plan.repeated && moves.length > 0, used: s.plan.repeated, moves },
+      yield: portfolioYield(s),
       live,
     };
+  }
+
+  // Ожидаемая инфляция года — по формуле генератора без броска (матожидание шума 0), без знания инфляции этого года:
+  // «Обычная» — 0,5 · прошлая + 0,5 · базовая в пределах 1,5–25%; режимы — 0,5 · прошлая + 0,5 · средняя режима в его пределах.
+  // Второе значение — параметры режима (null в «Обычной»).
+  function expectedMacro(s) {
+    const K = countryOf(s), prev = s.prevMacro, m = s.macro || {};
+    if (K.classic || !m.regime) {
+      const M = C.macro;
+      const prevInf = prev ? prev.inflation * 100 : M.baseInflation;
+      return { inf: clamp(prevInf * 0.5 + M.baseInflation * 0.5, 1.5, 25) / 100, R: null };
+    }
+    const R = regimeParams(K, m.regime);
+    const prevInf = prev ? prev.inflation : R.infMean;
+    return { inf: clamp(0.5 * prevInf + 0.5 * R.infMean, R.infMin, R.infMax), R };
+  }
+  // Ожидаемая доходность активов до налога: среднее ставок позиций по их стоимости (долги не входят).
+  // Наличные 0; фонд и вклад — ставки года; срочные вклады — ставки лотов; облигации — купон к стоимости;
+  // индекс и квартира — ожидание по стране или режиму; валюта — разница инфляций. Состояние и RNG не трогаются.
+  function portfolioYield(s) {
+    const m = s.macro || {}, { inf, R } = expectedMacro(s);
+    const grow = (realC, realR) => (R ? (1 + inf) * (1 + R[realR]) - 1 : inf + C.macro[realC]);
+    const parts = [
+      [s.fund, m.fundRate || 0],
+      [s.deposit, m.depositRate || 0],
+      [s.stocks, grow('realStock', 'stockReal')],
+      [s.home ? s.home.value : 0, grow('realHouse', 'houseReal')],
+      [fxValue(s), (1 + inf) / (1 + C.fx.worldInf) - 1],
+    ];
+    s.terms.forEach((l) => parts.push([l.value, l.rate]));
+    s.bonds.forEach((b) => parts.push([b.value, b.value > 0 ? b.coupon * b.face / b.value : 0]));
+    const total = assets(s);
+    if (!(total > 0)) return { rate: 0, inflation: inf, beats: false, empty: true };
+    const rate = parts.reduce((a, p) => a + p[0] * p[1], 0) / total;
+    return { rate, inflation: inf, beats: rate >= inf, empty: false };
+  }
+
+  // ---------- Крупные решения ----------
+  // Плитки и окна решений (чтение, состояние и RNG не трогаются). Тексты — DECISION_TEXT; числа — из движка.
+  const DECISION_IDS = ['home', 'loan', 'course', 'job', 'dms', 'life'];
+  const planOpen = (s) => !s.over && s.phase === 'plan' && !s.pending.some(isNews);
+  const minDownOf = (s) => Math.ceil(homePrice(s) * C.minDown / 1000) * 1000;
+  const courseCost = (s) => round(C.courseCost * s.priceIndex / 1000) * 1000;
+  const mortgageRate = (s) => s.macro.keyRate + C.mortgageSpread;
+  const consumerRate = (s) => s.macro.keyRate + C.consumerSpread;
+  const loanRefusal = (s) => {
+    const T = D.DECISION_TEXT.loan;
+    if (s.flags.bankruptYear && s.year - s.flags.bankruptYear < 5) return T.bankrupt;
+    if (maxConsumerLoan(s) < 10000) return T.refused;
+    return null;
+  };
+  function decisionTile(s, id) {
+    const T = D.DECISION_TEXT, m = s.macro;
+    const tile = (o) => Object.assign({ id, done: false, locked: false, lockText: null }, o);
+    switch (id) {
+      case 'home':
+        if (s.home) return tile({ icon: T.own.icon, name: T.own.name, line: T.own.line(s.home.value), done: true });
+        return tile({ icon: T.home.icon, name: T.home.name, line: T.home.line(homePrice(s), minDownOf(s)) });
+      case 'loan': {
+        const no = loanRefusal(s);
+        return tile({ icon: T.loan.icon, name: T.loan.name, line: T.loan.line(maxConsumerLoan(s), consumerRate(s)),
+          done: s.loans.some((l) => l.kind === 'consumer'), locked: !!no, lockText: no });
+      }
+      case 'course': {
+        const cd = s.cooldowns.course, done = cd === C.courseCooldown;
+        return tile({ icon: T.course.icon, name: T.course.name,
+          line: done ? T.course.doneLine : cd > 0 ? T.later(cd) : T.course.line(courseCost(s), C.courseChance),
+          done, locked: cd > 0 && !done, lockText: cd > 0 && !done ? T.later(cd) : null });
+      }
+      case 'job': {
+        const cd = s.cooldowns.job, done = cd === C.jobCooldown;
+        const lockText = done ? null : cd > 0 ? T.later(cd) : s.employed < 1 ? T.job.partTime : null;
+        return tile({ icon: T.job.icon, name: T.job.name, line: done ? T.job.doneLine : lockText || T.job.line(C.jobChance),
+          done, locked: !!lockText, lockText });
+      }
+      case 'dms':
+        return tile({ icon: T.dms.icon, name: T.dms.name, line: s.insurance ? T.dms.onLine : T.dms.line(dmsCost(s)), done: !!s.insurance });
+      case 'life':
+        if (!familyFull(s)) return null;
+        return tile({ icon: T.life.icon, name: T.life.name, line: s.health.life ? T.life.onLine : T.life.line(lifePremium(s)), done: !!s.health.life });
+    }
+    return null;
+  }
+  function decisions(s) {
+    return DECISION_IDS.map((id) => decisionTile(s, id)).filter(Boolean);
+  }
+  // Окно решения: описание, поле (квартира и кредит), итог при сумме opts.amount, кнопка; act / args — вызов Engine.act.
+  // can — пройдёт ли действие (на ленте, при новостях и в финале — нет).
+  function decisionView(s, id, opts) {
+    const T = D.DECISION_TEXT, tile = decisionTile(s, id);
+    if (!tile) return null;
+    const amount = Math.max(0, round((opts && opts.amount) || 0));
+    const open = planOpen(s);
+    const v = { id, icon: tile.icon, title: tile.name, text: '', field: null, preview: '', warn: false, can: false,
+      confirm: '', act: null, args: [], done: tile.done, locked: tile.locked, lockText: tile.lockText };
+    switch (id) {
+      case 'home': {
+        if (s.home) {
+          const W = T.own, proceeds = round(s.home.value * (1 - C.sellCost)), mort = mortgageOf(s);
+          Object.assign(v, { title: W.title, text: W.text(C.sellCost), confirm: W.confirm, act: 'sellHome',
+            preview: W.preview(proceeds, mort, proceeds - mort) + (proceeds < mort ? ' ' + W.short : ''), warn: proceeds < mort,
+            proceeds, mortgage: mort, net: proceeds - mort, can: open });
+          break;
+        }
+        const W = T.home, price = homePrice(s), min = minDownOf(s), rate = mortgageRate(s);
+        const down = Math.min(amount, s.cash, price);
+        Object.assign(v, { title: W.title, text: W.text(price, min, rate, C.mortgageYears), confirm: W.confirm,
+          field: { placeholder: W.field, min }, act: 'buyHome', args: [amount], price, minDown: min, rate, down });
+        if (!amount) { v.preview = W.noAmount; break; }
+        const cut = amount > s.cash ? W.cashCut(s.cash) + ' ' : '';
+        if (down < price * C.minDown - 1) { Object.assign(v, { preview: cut + W.low(min), warn: true }); break; }
+        v.can = open;
+        if (down >= price) { v.preview = cut + W.full; v.loan = 0; break; }
+        const loan = price - down, pmt = annuity(loan, rate, C.mortgageYears);
+        Object.assign(v, { loan, payment: pmt, month: pmt / 12, overpay: pmt * C.mortgageYears - loan,
+          preview: cut + W.preview(loan, pmt / 12, pmt * C.mortgageYears - loan, C.mortgageYears) });
+        break;
+      }
+      case 'loan': {
+        const W = T.loan, max = maxConsumerLoan(s), rate = consumerRate(s);
+        Object.assign(v, { text: W.text(max, rate, C.consumerYears), confirm: W.confirm, field: { placeholder: W.field, min: 10000 },
+          act: 'takeLoan', args: [amount], max, rate });
+        const no = loanRefusal(s);
+        if (no) { Object.assign(v, { preview: no, warn: true }); break; }
+        if (!amount) { v.preview = W.noAmount; break; }
+        const a = Math.min(amount, max);
+        if (a < 10000) { Object.assign(v, { preview: W.min, warn: true }); break; }
+        const pmt = annuity(a, rate, C.consumerYears);
+        Object.assign(v, { amount: a, payment: pmt, month: pmt / 12, overpay: pmt * C.consumerYears - a, can: open,
+          preview: W.preview(a, pmt / 12, pmt * C.consumerYears - a) + (amount > max ? W.capped(max) : '') });
+        break;
+      }
+      case 'course': {
+        const W = T.course, cost = courseCost(s), cd = s.cooldowns.course;
+        Object.assign(v, { text: tile.done ? W.doneText(cd) : W.text(cost, C.courseChance, C.courseBoost), confirm: W.confirm,
+          act: 'course', cost, can: open && cd === 0, preview: cd > 0 && !tile.done ? tile.lockText : '' });
+        break;
+      }
+      case 'job': {
+        const W = T.job, cd = s.cooldowns.job;
+        Object.assign(v, { text: tile.done ? W.doneText(cd) : W.text(C.jobChance, C.jobCooldown), confirm: W.confirm,
+          act: 'jobHunt', can: open && !tile.done && !tile.locked, preview: tile.locked ? tile.lockText : '' });
+        break;
+      }
+      case 'dms': {
+        const W = T.dms, cost = dmsCost(s);
+        Object.assign(v, { text: W.text(cost, C.insuranceCover), confirm: s.insurance ? W.off : W.on, act: 'insurance', cost, can: open });
+        break;
+      }
+      case 'life': {
+        const W = T.life, cost = lifePremium(s);
+        Object.assign(v, { text: D.HEALTH_TEXT.lifeDesc(cost), confirm: s.health.life ? W.off : W.on, act: 'lifeInsurance', cost, can: open });
+        break;
+      }
+    }
+    if (!open && !v.preview) v.preview = T.closed;
+    return v;
+  }
+
+  // Уровни жизни для ряда кнопок бюджета: цена в месяц (жизнь и аренда) через budget на копии состояния (s не меняется)
+  function lifestyles(s) {
+    return D.LIFESTYLES.map((ls, i) => {
+      const b = budget(Object.assign({}, s, { lifestyle: i }));
+      return { i, name: ls.name, desc: ls.desc, month: round((b.living + (s.home ? 0 : b.housing)) / 12), active: i === s.lifestyle };
+    });
   }
 
   // Курс для панели «Экономика»: null без валюты в стране и ниже уровня «Вкладчик»; change — изменение с прошлого хода (null в первом)
@@ -2564,6 +2736,8 @@
 
   const Engine = {
     newGame, portfolio, fxView, fxValue, dealView, ratesView, cushion, liquidity,
+    // экран-пульт (чтение): плитки и окна крупных решений, уровни жизни с ценой, ожидаемая инфляция года
+    decisions, decisionView, lifestyles, expectedInflation: (s) => expectedMacro(s).inf,
     // фиксированный доход (проверки в Node): доходность остатка срока, цена выпуска, ставки года;
     // правила списаний (обычная нехватка, тяжёлый удар, доля при разводе) — меняют состояние, интерфейс их не вызывает
     bondYield, bondPrice, fixedRates, pay, payHeavy, payOut, gameYears, budget, advice, act, endYear, currentEvent, resolveEvent, householdView, householdScreen,

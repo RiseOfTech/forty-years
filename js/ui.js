@@ -4,22 +4,20 @@
   const E = window.Engine, D = window.GameData, C = D.CONFIG;
   const { money, pct } = D.fmt;
   const SAVE_KEY = 'forty-years-save-v15';
-  // Состояние интерфейса рядом с сохранением: открытое окно события или крупного уведомления, уведомления года (для журнала),
-  // панель «Портфель». Окно сделки (срочный вклад, облигации) сюда не пишется: после перезагрузки его нет.
+  // Состояние интерфейса рядом с сохранением: открытое окно события или крупного уведомления, уведомления года (для журнала).
+  // Окно «Портфель» с подшагом сделки, окна решений, «Экономики», советов и журнала сюда не пишутся: после перезагрузки их нет.
   const UI_KEY = 'forty-years-ui-v15';
-  const PT = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT;
-  // Панель «Портфель» новой партии: раскрыта, все группы раскрыты
-  const panelDefault = () => ({ open: true, closed: {} });
+  const PT = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT, DT = D.DECISION_TEXT, ET = D.ECONOMY_TEXT, ST = D.SCREEN_TEXT;
   const T = D.TIMELINE_TEXT, MONTHS = D.MONTHS;
 
   let S = null;
   // setup — выбор на стартовом экране; setupOpen — стартовый экран открыт поверх партии;
   // лента: playing — бегунок идёт, openId / openForced — открытое окно события (forced — остановка, закрыть без выбора нельзя),
   // marks — значки решённых событий года на ленте, notes — уведомления (результат с уроком) для журнала;
-  // panel — панель «Портфель»: open — раскрыта, closed[groupId] — группа свёрнута;
-  // bigNotice — открытое окно крупного уведомления { i: индекс в S.yearEvents, text: текст события } (событие уже решено)
-  const ui = { amount: '', down: '', loan: '', setup: null, setupOpen: false,
-    playing: false, openId: null, openForced: false, marks: [], notes: [], bigNotice: null, panel: panelDefault() };
+  // bigNotice — открытое окно крупного уведомления { i: индекс в S.yearEvents, text: текст события } (событие уже решено);
+  // amount — поле «Сумма» окна «Портфель»
+  const ui = { amount: '', setup: null, setupOpen: false,
+    playing: false, openId: null, openForced: false, marks: [], notes: [], bigNotice: null };
 
   const $ = (sel) => document.querySelector(sel);
   const app = $('#app'), modal = $('#modal'), modalCard = $('#modal-card'), toastEl = $('#toast');
@@ -35,7 +33,7 @@
   function save() {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(S));
-      localStorage.setItem(UI_KEY, JSON.stringify({ seed: S.seed, year: S.year, open: ui.openId, forced: ui.openForced, marks: ui.marks, notes: ui.notes, big: ui.bigNotice, panel: ui.panel }));
+      localStorage.setItem(UI_KEY, JSON.stringify({ seed: S.seed, year: S.year, open: ui.openId, forced: ui.openForced, marks: ui.marks, notes: ui.notes, big: ui.bigNotice }));
     } catch (e) { /* приватный режим */ }
   }
   function load() {
@@ -56,9 +54,7 @@
     // крупное уведомление, на котором остановилась лента: то же событие года (уже оплачено)
     const big = same && u.year === s.year && s.phase === 'live' && u.big && typeof u.big === 'object' ? u.big : null;
     ui.bigNotice = big && s.yearEvents && s.yearEvents[big.i] ? { i: big.i, text: String(big.text || '') } : null;
-    // панель «Портфель» — как её оставили в этой партии
-    const p = same && u.panel && typeof u.panel === 'object' ? u.panel : null;
-    ui.panel = p ? { open: !!p.open, closed: p.closed && typeof p.closed === 'object' ? p.closed : {} } : panelDefault();
+    // поле panel прежней версии интерфейса не читается
   }
 
   // ---------- Настройка партии ----------
@@ -86,9 +82,9 @@
   function startNewGame() {
     stopLane();
     S = E.newGame(undefined, ui.setup);
-    ui.amount = ui.down = ui.loan = '';
+    ui.amount = '';
     ui.setupOpen = false;
-    ui.openId = null; ui.openForced = false; ui.marks = []; ui.notes = []; ui.bigNotice = null; ui.panel = panelDefault();
+    ui.openId = null; ui.openForced = false; ui.marks = []; ui.notes = []; ui.bigNotice = null;
     save(); render();
     window.scrollTo(0, 0);
   }
@@ -110,8 +106,11 @@
   }
 
   // ---------- Модалки ----------
-  function openModal(html, wide) {
+  // kind — что открыто ('portfolio', 'glossary', ...): словарь поверх окна «Портфель» возвращает к нему
+  let modalKind = null;
+  function openModal(html, wide, kind) {
     stopCountdown();
+    modalKind = kind || null;
     modalCard.innerHTML = html;
     modalCard.classList.toggle('wide', !!wide);
     modal.classList.remove('hidden');
@@ -119,7 +118,7 @@
     const btn = modalCard.querySelector('.btn-primary:not([disabled]), button:not([disabled])');
     if (btn) btn.focus({ preventScroll: true });
   }
-  function closeModal() { stopCountdown(); modal.classList.add('hidden'); modalCard.innerHTML = ''; }
+  function closeModal() { stopCountdown(); modal.classList.add('hidden'); modalCard.innerHTML = ''; modalKind = null; pf = null; dec = null; }
 
   // ---------- Стартовый экран ----------
   // Партия, которую можно продолжить: текущая в памяти или сохранённая
@@ -188,14 +187,39 @@
     return `<div class="row ${cls || ''}"><span class="row-label">${label}</span><span class="row-value">${value}</span>${extra || ''}</div>`;
   }
 
-  // «Капитал» — только итог; позиции и погашение — в панели «Портфель». Все суммы из Engine.portfolio
+  const gainCls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
+  const gainText = (x) => `<b class="${gainCls(x)}">${signed(x)}</b>`;
+  const linkBtn = (act, text) => `<button class="link" data-act="${act}">${esc(text)}</button>`;
+  // inert на ленте ставится на карточки (не на колонки): лента, «Капитал и портфель» и журнал остаются живыми
+  const inert = () => (S.phase === 'live' ? ' inert' : '');
+
+  // Карточка «Капитал и портфель»: итог, прибыль, полоса групп, «Работает / Лежит без дела / Долги», доходность против инфляции.
+  // Все числа — из Engine.portfolio; нажатие на карточку открывает окно «Портфель» (на ленте — подсказка)
   function renderCapital(p) {
+    const y = p.yield;
+    const bar = p.groups.filter((g) => g.id !== 'debt' && p.shares[g.id] > 0)
+      .map((g) => `<i class="cap-${g.id}" style="width:${(p.shares[g.id] * 100).toFixed(2)}%" title="${esc(g.name)}: ${money(g.total)}"></i>`).join('');
+    const yieldLine = y.empty ? `<div class="cap-yield warn">${esc(PT.empty)}</div>`
+      : `<div class="cap-yield ${y.beats ? 'ok' : 'warn'}" title="${esc(PT.yieldHint(y.beats))}">${esc(PT.yieldLine(y.rate, y.inflation))}</div>`;
+    const moves = p.repeat.moves;
+    const repTitle = p.repeat.used ? PT.repeatUsed : moves.length ? PT.repeatHint + ': ' + moves.map((x) => `${x.label} ${pct(x.share, 0)}`).join(', ') : PT.repeatNone;
     return `
-      <div class="card">
-        <h2>Капитал ${q('netWorth')}</h2>
+      <div class="card cap o-1" data-act="portfolio" title="${esc(p.live ? PT.liveToast : PT.cardHint)}">
+        <h2>${PT.cardTitle} ${q('netWorth')}</h2>
         <div class="big ${p.net < 0 ? 'neg' : ''}">${money(p.net)}</div>
-        <div class="sub">в ценах твоей молодости: <b>${money(p.real)}</b> ${q('real')}</div>
-        <div class="sub cap-line">${PT.assets} <b>${money(p.total)}</b> · ${PT.debts} <b class="${p.debt > 0 ? 'neg' : ''}">${p.debt > 0 ? money(-p.debt) : money(0)}</b></div>
+        <div class="sub">${PT.real}: <b>${money(p.real)}</b> ${q('real')}</div>
+        <div class="sub cap-gains">${PT.year} ${gainText(p.gainYear)} · ${PT.all} ${gainText(p.gainAll)} ${q('cost')}</div>
+        <div class="cap-bar">${bar}</div>
+        <div class="cap-legend">
+          <span><i class="dot cap-work"></i>${PT.working}</span><b>${money(p.working)}</b>
+          <span><i class="dot cap-hand"></i>${PT.idle}</span><b>${money(p.cashIdle)}</b>
+          <span><i class="dot cap-debt"></i>${PT.debtRow}</span><b class="${p.debt > 0 ? 'neg' : ''}">${p.debt > 0 ? money(-p.debt) : money(0)}</b>
+        </div>
+        ${yieldLine}
+        <div class="cap-actions">
+          <button class="btn btn-primary" data-act="portfolio" ${p.live ? 'disabled' : ''}>${PT.open}</button>
+          <button class="btn" data-act="repeatPlan" ${p.repeat.can ? '' : 'disabled'} title="${esc(repTitle)}">↻ ${PT.repeatShort}</button>
+        </div>
       </div>`;
   }
 
@@ -209,19 +233,18 @@
           ${S.partner ? row('💑 Партнёр', `${mon(S.partner.salary)}/мес`) : row('💑 Семья', 'без партнёра')}
           ${S.kids.length ? row('👶 Дети', `${kids}${grown ? ` + ${grown} взрослых` : ''}`) : ''}`;
     const self = hv && hv.self.status ? ` <small>${hv.self.status}</small>` : '';
+    // ДМС и страховка жизни — одной строкой
+    const ins = hv ? row(`🩺 ДМС · 🛡️ ${q('lifeInsurance')}`, `${S.insurance ? 'есть' : 'нет'} · ${hv.life.on ? 'есть' : 'нет'}`)
+      : row(`🩺 ДМС ${q('insurance')}`, S.insurance ? 'есть' : 'нет');
     return `
-      <div class="card">
-        <h2>Жизнь ${q('happiness')}</h2>
-        <div class="happy">
-          <div class="happy-label"><span>Счастье</span><b>${h}</b></div>
-          <div class="bar"><div class="bar-fill ${hCls}" style="width:${h}%"></div></div>
-        </div>
+      <div class="card"${inert()}>
+        <h2>Жизнь ${q('happiness')}<span class="h-right">Счастье <b>${h}</b></span></h2>
+        <div class="bar"><div class="bar-fill ${hCls}" style="width:${h}%"></div></div>
         <div class="rows">
           ${row('💼 Зарплата' + self, `${mon(S.salary)}/мес`)}${family}
           ${row('🏠 Жильё', S.home ? 'своя квартира' : 'аренда')}
           ${S.car ? row('🚗 Машина', 'есть') : ''}
-          ${row(`🩺 ДМС ${q('insurance')}`, S.insurance ? 'есть' : 'нет')}
-          ${hv ? row(`🛡️ ${D.HEALTH_TEXT.lifeH} ${q('lifeInsurance')}`, hv.life.on ? 'есть' : 'нет') : ''}
+          ${ins}
         </div>
       </div>`;
   }
@@ -230,33 +253,28 @@
   const famToggle = (act, items) => `<div class="fam-toggle">${items.map((x) =>
     `<button class="ls ${x.active ? 'active' : ''}" data-act="${act}" data-id="${x.id}" aria-pressed="${x.active}"${x.desc ? ` title="${esc(x.desc)}"` : ''}><b>${esc(x.name)}</b></button>`).join('')}</div>`;
 
-  // Карточка «Семья» — только в полной семье; все суммы из движка (householdView)
+  // Карточка «Семья» — только в полной семье, без переключателей (они на экране «Домохозяйство»); суммы из движка (householdView)
   function renderFamily() {
     const hv = E.householdView(S);
     if (!hv) return '';
+    const MT = D.MARRIAGE_TEXT, PA = D.PARENTS_TEXT;
+    const note = (parts) => { const t = parts.filter(Boolean).map(esc).join(' · '); return t ? ` <small>${t}</small>` : ''; };
     const partner = hv.partner
-      ? row(`💑 Партнёр${hv.partner.status ? ` <small>${hv.partner.status}</small>` : ''}`, `${mon(hv.partner.income)}/мес`)
+      ? row(`💑 Партнёр${note([hv.partner.status, hv.mood])}`, `${mon(hv.partner.income)}/мес`)
       : row('💑 Партнёр', 'пока нет');
-    const MT = D.MARRIAGE_TEXT;
-    const mood = hv.mood ? row(`💞 ${MT.moodH}`, esc(hv.mood)) : '';
-    const kids = hv.kids.map((k) => row(`👶 ${k.age} ${D.fmt.yearsWord(k.age)} <small>${esc(k.stage)}</small>`, `${mon(k.cost)}/мес`)).join('');
-    const apart = hv.apart ? row(`👶 ${MT.apartH}`, esc(MT.apart(hv.apart))) : '';
-    const nanny = hv.nanny ? row('🧑‍🍼 Няня', `${mon(hv.nanny)}/мес`) : '';
-    const grown = hv.grown ? row('🧑 Взрослые дети', String(hv.grown)) : '';
+    // дети: сколько с игроком (расход в месяц), у другого родителя, взрослые, планы
+    const plans = (hv.plans.find((x) => x.active) || {}).name || '';
+    const here = hv.kids.length;
+    const kids = row(`👶 Дети${note([here && hv.apart ? `с тобой: ${here}` : '', hv.apart ? MT.apart(hv.apart) : '',
+      hv.grown ? `взрослых: ${hv.grown}` : '', here ? `планы: ${plans.toLowerCase()}` : ''])}`,
+      here ? `${mon(hv.kidsTotal)}/мес` : `планы: ${esc(plans.toLowerCase())}`);
+    const pv = hv.parents;
+    const parents = pv ? row(`👵 ${PA.rowH}${note([pv.far ? PA.far : '', pv.helpText, hv.parentsCost ? `${mon(hv.parentsCost)}/мес` : ''])}`, esc(pv.text)) : '';
     const flows = hv.flows.map((f) => row(esc(f.label), `${f.dir > 0 ? '+' : '−'}${mon(f.amount)}/мес`, f.dir > 0 ? 'inc' : 'exp')).join('');
-    const PT = D.PARENTS_TEXT, pv = hv.parents;
-    const parents = pv ? row(`👵 ${PT.rowH}${pv.far ? ` <small>${esc(PT.far)}</small>` : ''}`, esc(pv.text) + (hv.parentsCost ? ` · ${mon(hv.parentsCost)}/мес` : '')) : '';
-    const parentHelp = parentHelpBlock(pv);
     return `
-      <div class="card">
-        <h2>Семья</h2>
-        <div class="rows">${partner}${mood}${kids}${apart}${nanny}${grown}${parents}${flows}</div>
-        <div class="fam-h">Траты на детей</div>
-        ${famToggle('kidSpend', hv.spend)}
-        <div class="fam-h">Планы на детей</div>
-        ${famToggle('kidPlans', hv.plans)}
-        ${parentHelp}
-        <button class="btn fam-more" data-act="household">${D.HOUSEHOLD_TEXT.more}</button>
+      <div class="card fam"${inert()}>
+        <h2>Семья ${linkBtn('household', ET.more)}</h2>
+        <div class="rows">${partner}${kids}${parents}${flows}</div>
       </div>`;
   }
 
@@ -299,54 +317,203 @@
     modalCard.scrollTop = top;
   }
 
-  // Окно сделки (срочный вклад или облигации) поверх панели «Портфель». Сроки, итог, лоты и кнопки — из Engine.dealView,
-  // сумма — из поля «Сумма» панели. Выбор срока и продления — только в памяти интерфейса (deal), в сохранение не пишется.
-  let deal = null;
-  function showDeal(kind, keepScroll) {
-    if (kind) deal = { kind, term: null, renew: true };
-    if (!deal) return;
-    const v = E.dealView(S, deal.kind, { amount: num(ui.amount), term: deal.term, renew: deal.renew });
-    if (!v) return;
-    deal.term = v.term;
+  // ---------- Окно «Портфель» ----------
+  // Одна модалка: группы с позициями (step 'list') или подшаг сделки (step 'terms' | 'bonds' — Engine.dealView).
+  // Сверху закреплено поле «Сумма» (ui.amount) с быстрыми долями. Все числа и кнопки — из Engine.portfolio / dealView.
+  // pf — только в памяти интерфейса (срок и продление подшага), в сохранение не пишется.
+  let pf = null;
+  const DEAL_TERM = { terms: 'termDeposit', bonds: 'bonds' };
+  function showPortfolio(keepScroll) {
+    if (!S || S.phase !== 'plan' || S.over) { pf = null; return; }
+    if (!pf) pf = { step: 'list', term: null, renew: true };
+    const p = E.portfolio(S);
     const top = keepScroll ? modalCard.scrollTop : 0;
+    const typing = document.activeElement && document.activeElement.id === 'pf-amount';
+    const field = `
+      <div class="pf-sticky">
+        <div class="pf-title-row"><h2>💼 ${PT.title} ${q('cost')}</h2><button class="x" data-modal="close" aria-label="${esc(PT.done)}">×</button></div>
+        <div class="pf-field">
+          <input id="pf-amount" inputmode="numeric" autocomplete="off" placeholder="${esc(PT.amount)}" value="${esc(ui.amount)}" aria-label="${esc(PT.amount)}">
+          <div class="chips">
+            <button class="chip" data-modal="fill" data-frac="0.25">25%</button>
+            <button class="chip" data-modal="fill" data-frac="0.5">50%</button>
+            <button class="chip" data-modal="fill" data-frac="1">все наличные</button>
+            <button class="chip" data-modal="fillCushion">до подушки</button>
+          </div>
+        </div>
+      </div>`;
+    const body = pf.step === 'list' ? portfolioList(p) : dealStep();
+    openModal(field + body, true, 'portfolio');
+    const inp = modalCard.querySelector('#pf-amount');
+    if (typing && inp) { inp.focus({ preventScroll: true }); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    else { const done = modalCard.querySelector('[data-modal="close"].btn'); if (done) done.focus({ preventScroll: true }); }
+    modalCard.scrollTop = top;
+  }
+  // Группы портфеля: строки позиций с кнопками
+  function portfolioList(p) {
+    const moves = p.repeat.moves;
+    const repTitle = p.repeat.used ? PT.repeatUsed : moves.length ? PT.repeatHint + ': ' + moves.map((x) => `${x.label} ${pct(x.share, 0)}`).join(', ') : PT.repeatNone;
+    const btn = (a) => `<button class="mini" data-modal="pfAct" data-a="${a.act}"${a.id != null ? ` data-id="${a.id}"` : ''}${PT.hints[a.act] ? ` title="${esc(PT.hints[a.act])}"` : ''}>${esc(a.label)}</button>`;
+    const line = (r) => r.empty ? `<div class="pf-row pf-empty"><span class="pf-name">${esc(r.name)}</span></div>` : `
+          <div class="pf-row${r.value < 0 ? ' debt' : ''}">
+            <span class="pf-name">${r.icon} ${esc(r.name)}${r.note ? ` <small>${esc(r.note)}</small>` : ''}${r.term ? ' ' + q(r.term) : ''}</span>
+            <span class="pf-val">${money(r.value)}</span>
+            <span class="pf-gain">${r.gain != null ? gainText(r.gain) : ''}</span>
+            ${r.actions.length ? `<span class="pf-acts">${r.actions.map(btn).join('')}</span>` : ''}
+          </div>`;
+    const groups = p.groups.map((g) => `
+        <div class="pf-group">
+          <div class="pf-ghead"><span>${esc(g.name)}</span><b class="${g.total < 0 ? 'neg' : ''}">${money(g.total)}</b></div>
+          <div class="pf-rows">${g.rows.map(line).join('')}</div>
+        </div>`).join('');
+    return `
+      <div class="pf-repeat">
+        <span class="sub">${PT.cash}: <b>${money(p.cash)}</b> · ${esc(PT.cashLine)}</span>
+        <button class="btn pf-rep" data-modal="pfAct" data-a="repeatPlan" ${p.repeat.can ? '' : 'disabled'} title="${esc(repTitle)}">↻ ${PT.repeat}</button>
+      </div>
+      <div class="pf-groups">${groups}</div>
+      <button class="btn btn-primary btn-big" data-modal="close">${esc(PT.done)}</button>`;
+  }
+  // Подшаг сделки (срочный вклад или облигации): сроки, продление, итог, «Подтвердить», лоты с кнопками, «← К портфелю»
+  const dealOpts = () => ({ amount: num(ui.amount), term: pf.term, renew: pf.renew });
+  function dealStep() {
+    const v = E.dealView(S, pf.step, dealOpts());
+    if (!v) { pf.step = 'list'; return portfolioList(E.portfolio(S)); }
+    pf.term = v.term;
     const terms = v.terms.map((t) => `<button class="ls ${t.active ? 'active' : ''}" data-modal="dealTerm" data-t="${t.term}" aria-pressed="${t.active}"><b>${esc(t.label)}</b></button>`).join('');
     const renew = v.renew ? `<div class="fam-toggle deal-renew">${[true, false].map((on) =>
       `<button class="ls ${v.renew.on === on ? 'active' : ''}" data-modal="dealRenew" data-on="${on}" aria-pressed="${v.renew.on === on}"><b>${esc(on ? FT.deal.renewOn : FT.deal.renewOff)}</b></button>`).join('')}</div>` : '';
-    const lotBtn = (a) => `<button class="mini" data-modal="dealLot" data-act="${a.act}" data-id="${a.id}">${esc(a.label)}</button>`;
+    const lotBtn = (a) => `<button class="mini" data-modal="dealLot" data-a="${a.act}" data-id="${a.id}">${esc(a.label)}</button>`;
     const lots = v.lots.length ? v.lots.map((l) => `
         <div class="pf-row deal-lot">
           <span class="pf-name">${esc(l.text)}${l.note ? ` <small>${esc(l.note)}</small>` : ''}</span>
           ${l.actions.length ? `<span class="pf-acts">${l.actions.map(lotBtn).join('')}</span>` : ''}
         </div>`).join('') : `<div class="sub">${esc(v.noLots)}</div>`;
-    openModal(`
-      <div class="ev-icon">${v.icon}</div>
-      <h2>${esc(v.title)} ${q(deal.kind === 'terms' ? 'termDeposit' : 'bonds')}</h2>
+    return `
+      <button class="btn pf-back" data-modal="pfBack">${esc(PT.back)}</button>
+      <h3 class="deal-h">${v.icon} ${esc(v.title)} ${q(DEAL_TERM[pf.step])}</h3>
       <p class="sub">${esc(v.intro)}</p>
-      ${v.liveText ? `<div class="sub">${esc(v.liveText)}</div>` : `
       <div class="fam-h">${esc(v.termH)}</div>
       <div class="fam-toggle deal-terms">${terms}</div>
       ${renew}
-      <div class="sub">${esc(v.amountText)}</div>
-      <div class="sub deal-preview"><b>${esc(v.preview)}</b></div>
-      <button class="btn btn-primary btn-big" data-modal="dealOk" ${v.can ? '' : 'disabled'}>${esc(v.confirm)}</button>`}
+      <div class="sub" id="deal-amount">${esc(v.amountText)}</div>
+      <div class="sub deal-preview"><b id="deal-preview">${esc(v.preview)}</b></div>
+      <button class="btn btn-primary btn-big" data-modal="dealOk" id="deal-ok" ${v.can ? '' : 'disabled'}>${esc(v.confirm)}</button>
       <div class="fam-h">${esc(v.lotsH)}</div>
       <div class="pf-rows deal-lots">${lots}</div>
-      <button class="btn btn-big" data-modal="close">${esc(v.done)}</button>`, true);
-    modalCard.querySelector('[data-modal="close"]').focus({ preventScroll: true });
-    modalCard.scrollTop = top;
+      <button class="btn btn-big" data-modal="pfBack">${esc(PT.back)}</button>`;
   }
-  // Действие из окна сделки: движок, тост, сохранение, перерисовка экрана под окном и самого окна (панель остаётся как была)
-  function dealAct(name, ...args) {
+  // Поле суммы изменилось: в подшаге — живой итог сделки без перерисовки окна (фокус и курсор остаются)
+  function updateDealPreview() {
+    if (!pf || pf.step === 'list') return;
+    const v = E.dealView(S, pf.step, dealOpts());
+    const a = modalCard.querySelector('#deal-amount'), pr = modalCard.querySelector('#deal-preview'), okb = modalCard.querySelector('#deal-ok');
+    if (!v || !a || !pr || !okb) return;
+    a.textContent = v.amountText; pr.textContent = v.preview; okb.disabled = !v.can;
+  }
+  // Действие из окна: движок, тост, сохранение, экран под окном и само окно (с той же прокруткой)
+  function pfAct(name, ...args) {
     doAct(name, ...args);
-    showDeal(null, true);
+    showPortfolio(true);
+  }
+
+  // ---------- Окна крупных решений ----------
+  // Итог и кнопка — из Engine.decisionView при каждом изменении поля; dec — только в памяти (id и сумма поля)
+  let dec = null;
+  const DEC_TERM = DT.terms;
+  const decView = () => E.decisionView(S, dec.id, { amount: num(dec.amount) });
+  function showDecision(id, amount) {
+    dec = { id, amount: amount || '' };
+    const v = decView();
+    if (!v) { dec = null; return; }
+    const term = DEC_TERM[id] && !(id === 'home' && S.home) ? ' ' + q(DEC_TERM[id]) : '';
+    const field = v.field ? `
+      <div class="inline dec-field">
+        <input id="dec-amount" inputmode="numeric" autocomplete="off" placeholder="${esc(v.field.placeholder)}" aria-label="${esc(v.field.placeholder)}" value="${esc(dec.amount)}">
+        ${id === 'home' ? `<button class="chip" data-modal="decMin">${esc(DT.min)}</button>` : ''}
+      </div>` : '';
+    openModal(`
+      <div class="ev-icon">${v.icon}</div>
+      <h2>${esc(v.title)}${term}</h2>
+      <p class="sub">${esc(v.text)}</p>
+      ${field}
+      <div class="dec-preview${v.warn ? ' warn' : ''}" id="dec-preview">${esc(v.preview)}</div>
+      <div class="dec-actions">
+        <button class="btn btn-primary" data-modal="decOk" id="dec-ok" ${v.can ? '' : 'disabled'}>${esc(v.confirm)}</button>
+        <button class="btn" data-modal="close">${esc(DT.cancel)}</button>
+      </div>`, false, 'decision');
+    const inp = modalCard.querySelector('#dec-amount');
+    if (inp) inp.focus({ preventScroll: true });
+  }
+  function updateDecision() {
+    if (!dec) return;
+    const v = decView();
+    const pr = modalCard.querySelector('#dec-preview'), okb = modalCard.querySelector('#dec-ok');
+    if (!v || !pr || !okb) return;
+    pr.textContent = v.preview; pr.classList.toggle('warn', !!v.warn); okb.disabled = !v.can;
+  }
+  function decisionOk() {
+    const v = dec && decView();
+    if (!v || !v.can) return;
+    closeModal();
+    doAct(v.act, ...v.args);
+  }
+
+  // ---------- Окна «Экономика», советов и журнала ----------
+  function showEconomy() {
+    const m = S.macro, p = S.prevMacro;
+    const R = m.regime && D.REGIMES[m.regime];
+    const fv = E.fxView(S), rv = E.ratesView(S);
+    const line = (label, value) => row(label, value);
+    const stock = p ? (1 + p.stockShock) * (1 + p.stockReturn) - 1 : 0;
+    const prices = S.priceIndex >= 100 ? Math.round(S.priceIndex).toLocaleString('ru-RU') : S.priceIndex.toFixed(2).replace('.', ',');
+    openModal(`
+      <h2>${ET.title} ${m.crisis ? `<span class="tag bad">${ET.crisis}</span>` : ''}</h2>
+      ${R ? `<div class="regime ${R.tone}"><span>${ET.regime} ${q('regime')}</span><b>${esc(R.name)} · ${m.regimeYear}-й год</b></div><p class="sub">${esc(R.desc)}</p>` : ''}
+      <div class="rows">
+        ${line(`${ET.key} ${q('keyRate')}`, pct(m.keyRate))}
+        ${line(ET.deposits, pct(m.depositRate))}
+        ${line(`${ET.mortgage} ${q('mortgage')}`, pct(m.keyRate + C.mortgageSpread))}
+        ${line(ET.card, pct(m.keyRate + C.cardSpread))}
+        ${fv ? line(`${esc(fv.label)} ${q('fx')}`, `${esc(fv.rateText)}${fv.changeText ? ` <small>${esc(fv.changeText)}</small>` : ''}`) : ''}
+        ${rv ? line(`${esc(rv.label)} ${q('bonds')}`, `<span class="wrap">${esc(rv.text)}</span>`) : ''}
+        ${rv && rv.tax ? line(`${esc(rv.tax.label)} ${q('tax')}`, `<span class="wrap">${esc(rv.tax.text)}</span>`) : ''}
+      </div>
+      ${p ? `<div class="fam-h">${ET.lastH}</div>
+      <div class="eco">
+        <div><span>${ET.inflation} ${q('inflation')}</span><b>${pct(p.inflation)}</b></div>
+        <div><span>${ET.stocks}</span><b class="${stock >= 0 ? 'pos' : 'neg'}">${signed2(stock)}</b></div>
+        <div><span>${ET.house}</span><b>${signed2(p.houseGrowth)}</b></div>
+        <div><span>${ET.prices}</span><b>×${prices}</b></div>
+      </div>` : `<p class="sub">${esc(ET.first)}</p>`}
+      <button class="btn btn-primary btn-big" data-modal="close">${ET.close}</button>`, true, 'economy');
+  }
+  function showAdvice() {
+    const items = E.advice(S).map((a) => `<li class="adv ${a.type}">${esc(a.text)}</li>`).join('');
+    openModal(`<h2>${ST.adviceTitle}</h2><ul class="advice">${items}</ul>
+      <button class="btn btn-primary btn-big" data-modal="close">${ST.close}</button>`, false, 'advice');
+  }
+  // запись уведомления открывает его результат с уроком (inModal — кнопка внутри окна журнала)
+  function journalItems(list, inModal) {
+    return list.map((l) => {
+      const k = ui.notes.findIndex((n) => n.age === l.age && n.text === l.text);
+      const attr = inModal ? 'data-modal' : 'data-act';
+      const text = k < 0 ? `<em title="${esc(l.text)}">${esc(l.text)}</em>` : `<button class="log-link" ${attr}="notice" data-k="${k}" title="${esc(T.toastHint)}: ${esc(l.text)}">${esc(l.text)}</button>`;
+      return `<li class="log ${l.type}"><span>${l.age}</span>${text}</li>`;
+    }).join('');
+  }
+  function showJournal() {
+    if (S.phase === 'live') pauseLane();
+    openModal(`<h2>${ST.journalTitle}</h2><ul class="journal">${journalItems(S.log, true)}</ul>
+      <button class="btn btn-primary btn-big" data-modal="close">${ST.close}</button>`, true, 'journal');
   }
 
   function renderBudget() {
     const b = E.budget(S);
     const line = (label, v, sign) => v ? row(label, `${sign}${money(v)} <small>${mon(v)}/мес</small>`, sign === '+' ? 'inc' : 'exp') : '';
     return `
-      <div class="card">
-        <h2>Бюджет на этот год</h2>
+      <div class="card budget o-2"${inert()}>
+        <h2>Бюджет на этот год <span class="h-right">уровень жизни ${q('lifestyle')}</span></h2>
         <div class="rows">
           ${line('Зарплата' + (S.employed < 1 ? ' <small>(неполный год)</small>' : ''), b.salary, '+')}
           ${line('Зарплата партнёра', b.partner, '+')}
@@ -361,193 +528,69 @@
           ${line(D.HEALTH_TEXT.rows.life, b.life, '−')}
           ${line(D.HEALTH_TEXT.rows.borrower, b.borrower, '−')}
           ${line(D.PARENTS_TEXT.rowH, b.parents, '−')}
-          ${line(`Платежи по кредитам ${q('annuity')}`, b.loans, '−')}
+          ${line(`Платежи по кредитам ${q(DT.terms.loan)}`, b.loans, '−')}
         </div>
         <div class="total ${b.balance >= 0 ? 'pos' : 'neg'}">
-          <span>Останется за год</span><b>${signed(b.balance)}</b>
+          <span>Останется за год${b.income > 0 ? ` <small>· норма сбережений ${pct(Math.max(0, b.balance) / b.income, 0)}</small>` : ''}</span><b>${signed(b.balance)}</b>
         </div>
-        ${b.income > 0 ? `<div class="sub">Норма сбережений: <b>${pct(Math.max(0, b.balance) / b.income, 0)}</b> дохода</div>` : ''}
+        <div class="ls-row" role="group" aria-label="Уровень жизни">${E.lifestyles(S).map((x) =>
+          `<button class="ls ${x.active ? 'active' : ''}" data-act="lifestyle" data-i="${x.i}" aria-pressed="${x.active}" title="${esc(x.desc)}"><b>${esc(x.name)}</b><span>${money(x.month)}/мес</span></button>`).join('')}</div>
       </div>`;
   }
 
-  function renderLifestyle() {
-    const cur = S.lifestyle;
-    const btns = D.LIFESTYLES.map((ls, i) => {
-      const keep = S.lifestyle; S.lifestyle = i;
-      const b = E.budget(S); S.lifestyle = keep;
-      const cost = b.living + (S.home ? 0 : b.housing);
-      return `<button class="ls ${i === cur ? 'active' : ''}" data-act="lifestyle" data-i="${i}">
-        <b>${ls.name}</b><span>${mon(cost)}/мес</span><small>${ls.desc}</small></button>`;
-    }).join('');
-    return `<div class="card"><h2>Уровень жизни ${q('lifestyle')}</h2><div class="ls-grid">${btns}</div></div>`;
-  }
-
-  // Панель «Портфель»: свёрнута — строка-сводка, раскрыта — поле суммы, повтор и группы.
-  // Все числа и кнопки — из Engine.portfolio; здесь только вывод. На ленте (p.live) — только просмотр.
-  const gainCls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
-  const gainText = (x) => `<b class="${gainCls(x)}">${signed(x)}</b>`;
-  function renderPortfolio(p) {
-    const open = ui.panel.open;
-    // на ленте колонка inert: заголовки — без переключателей, панель как её оставили при планировании
-    const toggle = (cls, act, id, expanded, body) => (p.live ? `<div class="${cls}">${body}</div>`
-      : `<button class="${cls}" data-act="${act}"${id ? ` data-id="${id}"` : ''} aria-expanded="${expanded}">${body}</button>`);
-    const head = `
-        <div class="pf-top">
-          ${toggle('pf-head', 'panel', null, open, `
-            <span class="pf-title">💼 ${PT.title}</span>
-            <span class="pf-sum">${money(p.total)}</span>
-            <span class="pf-gains"><span>${PT.year} ${gainText(p.gainYear)}</span><span>${PT.all} ${gainText(p.gainAll)}</span></span>
-            <i class="pf-arrow">${p.live ? '' : open ? '▴' : '▾'}</i>`)}
-          ${p.live ? '' : q('cost')}
-        </div>`;
-    if (!open) return `<div class="card pf">${head}</div>`;
-    const tools = p.live ? `<div class="sub">${esc(PT.live)}</div>` : `
-        <label class="field">
-          <span>${PT.amount}</span>
-          <input id="amount" inputmode="numeric" autocomplete="off" placeholder="0" value="${esc(ui.amount)}">
-        </label>
-        <div class="chips">
-          <button class="chip" data-act="fill" data-frac="0.25">25%</button>
-          <button class="chip" data-act="fill" data-frac="0.5">50%</button>
-          <button class="chip" data-act="fill" data-frac="1">все наличные</button>
-          <button class="chip" data-act="fillCushion">до подушки</button>
-        </div>
-        <div class="pf-repeat">
-          <span class="sub">${PT.cash}: <b>${money(p.cash)}</b></span>
-          <button class="btn pf-rep" data-act="repeatPlan" ${p.repeat.can ? '' : 'disabled'}
-            title="${esc(p.repeat.moves.length ? PT.repeatHint + ': ' + p.repeat.moves.map((x) => `${x.label} ${pct(x.share, 0)}`).join(', ') : PT.repeatNone)}">↻ ${PT.repeat}</button>
-        </div>`;
-    const btn = (a) => `<button class="mini" data-act="${a.act}"${a.id != null ? ` data-id="${a.id}"` : ''}${PT.hints[a.act] ? ` title="${esc(PT.hints[a.act])}"` : ''}>${esc(a.label)}</button>`;
-    const line = (r) => r.empty ? `<div class="pf-row pf-empty"><span class="pf-name">${esc(r.name)}</span></div>` : `
-          <div class="pf-row${r.value < 0 ? ' debt' : ''}">
-            <span class="pf-name">${r.icon} ${esc(r.name)}${r.note ? ` <small>${esc(r.note)}</small>` : ''}${r.term && !p.live ? ' ' + q(r.term) : ''}</span>
-            <span class="pf-val">${money(r.value)}</span>
-            <span class="pf-gain">${r.gain != null ? gainText(r.gain) : ''}</span>
-            ${r.actions.length ? `<span class="pf-acts">${r.actions.map(btn).join('')}</span>` : ''}
-          </div>`;
-    const groups = p.groups.map((g) => {
-      const closed = !!ui.panel.closed[g.id];
-      return `
-        <div class="pf-group${closed ? ' closed' : ''}">
-          ${toggle('pf-ghead', 'group', g.id, !closed, `<span>${esc(g.name)}</span><b class="${g.total < 0 ? 'neg' : ''}">${money(g.total)}</b><i>${p.live ? '' : closed ? '▾' : '▴'}</i>`)}
-          ${closed ? '' : `<div class="pf-rows">${g.rows.map(line).join('')}</div>`}
-        </div>`;
-    }).join('');
-    return `<div class="card pf open">${head}${tools}<div class="pf-groups">${groups}</div></div>`;
-  }
-
+  // «Крупные решения» — плитки из Engine.decisions: значок, название, строка; сделанное подсвечено, недоступное — с причиной
   function renderDecisions() {
-    const m = S.macro;
-    const price = E.homePrice(S);
-    const minDown = Math.ceil(price * C.minDown / 1000) * 1000;
-    const maxLoan = E.maxConsumerLoan(S);
-    const courseCost = Math.round(C.courseCost * S.priceIndex / 1000) * 1000;
-    const home = S.home ? `
-        <div class="decision">
-          <div><b>🏠 Своя квартира</b><small>Стоит ${money(S.home.value)}. При продаже −3% на сделку, ипотека гасится.</small></div>
-          <button class="btn" data-act="sellHome">Продать</button>
-        </div>` : `
-        <div class="decision col">
-          <div><b>🏠 Купить квартиру ${q('mortgage')}</b><small>Цена ${money(price)}. Взнос от ${money(minDown)}, остальное — ипотека под ${pct(m.keyRate + C.mortgageSpread)} на ${C.mortgageYears} лет.</small></div>
-          <div class="inline">
-            <input id="down" inputmode="numeric" autocomplete="off" placeholder="Первый взнос" value="${esc(ui.down)}">
-            <button class="chip" data-act="fillDown">мин.</button>
-            <button class="btn" data-act="buyHome">Купить</button>
-          </div>
-          <small id="mortgage-est" class="est"></small>
-        </div>`;
+    const tiles = E.decisions(S).map((t) => `
+        <button class="tile${t.done ? ' done' : ''}" data-act="decision" data-id="${t.id}" ${t.locked ? `disabled title="${esc(t.lockText)}"` : ''} aria-pressed="${t.done}">
+          <b>${t.icon} ${esc(t.name)}</b><span>${esc(t.line)}</span></button>`).join('');
     return `
-      <div class="card">
-        <h2>Крупные решения</h2>
-        ${home}
-        <div class="decision col">
-          <div><b>💳 Потребкредит</b><small>До ${money(maxLoan)} под ${pct(m.keyRate + C.consumerSpread)} на ${C.consumerYears} года.</small></div>
-          <div class="inline">
-            <input id="loan" inputmode="numeric" autocomplete="off" placeholder="Сумма кредита" value="${esc(ui.loan)}">
-            <button class="btn" data-act="takeLoan">Взять</button>
-          </div>
-        </div>
-        <div class="decision">
-          <div><b>🎓 Обучение ${q('human')}</b><small>${money(courseCost)}. С шансом ${pct(C.courseChance, 0)} зарплата вырастет на ${pct(C.courseBoost, 0)}.</small></div>
-          <button class="btn" data-act="course" ${S.cooldowns.course > 0 ? 'disabled' : ''}>${S.cooldowns.course > 0 ? `через ${S.cooldowns.course} г.` : 'Учиться'}</button>
-        </div>
-        <div class="decision">
-          <div><b>🔎 Искать работу получше</b><small>Шанс ~${pct(C.jobChance, 0)} найти место с зарплатой выше.</small></div>
-          <button class="btn" data-act="jobHunt" ${S.cooldowns.job > 0 ? 'disabled' : ''}>${S.cooldowns.job > 0 ? `через ${S.cooldowns.job} г.` : 'Искать'}</button>
-        </div>
-        <div class="decision">
-          <div><b>🩺 ДМС</b><small>${money(E.dmsCost(S))} в год. Покрывает ${pct(C.insuranceCover, 0)} расходов на лечение.</small></div>
-          <button class="btn ${S.insurance ? 'btn-on' : ''}" data-act="insurance">${S.insurance ? 'Включено ✓' : 'Оформить'}</button>
-        </div>
-        ${renderLifeInsurance()}
+      <div class="card o-3">
+        <h2>${DT.title} <span class="h-right">${DT.hint}</span></h2>
+        <div class="tiles">${tiles}</div>
       </div>`;
   }
 
-  // Страховка жизни — только в полной семье; взнос из движка (householdView.life)
-  function renderLifeInsurance() {
-    const hv = E.householdView(S);
-    if (!hv) return '';
-    const HT = D.HEALTH_TEXT;
-    return `
-        <div class="decision">
-          <div><b>🛡️ ${HT.lifeH} ${q('lifeInsurance')}</b><small>${esc(HT.lifeDesc(hv.life.premium))}</small></div>
-          <button class="btn ${hv.life.on ? 'btn-on' : ''}" data-act="lifeInsurance">${hv.life.on ? 'Включено ✓' : 'Оформить'}</button>
-        </div>`;
-  }
-
+  // «Экономика»: режим и 4 плитки ставок года; ипотека (если на плитке доллар), прошлый год и налог — в окне «Подробнее»
   function renderEconomy() {
-    const m = S.macro, p = S.prevMacro;
+    const m = S.macro;
     const R = m.regime && D.REGIMES[m.regime];
-    const regime = R ? `<div class="regime ${R.tone}"><span>Режим ${q('regime')}</span><b>${esc(R.name)} · ${m.regimeYear}-й год</b></div>` : '';
-    // курс доллара — с уровня «Вкладчик» в стране с валютой; текст и числа из Engine.fxView
+    const regime = R ? `<div class="regime ${R.tone}"><span>${ET.regime} ${q('regime')}</span><b>${esc(R.name)} · ${m.regimeYear}-й год</b></div>` : '';
+    // четвёртая плитка: курс доллара с «Вкладчика» в стране с валютой (Engine.fxView), иначе ставка ипотеки
     const fv = E.fxView(S);
-    const fx = fv ? `<div class="regime fx"><span>${esc(fv.label)} ${q('fx')}</span><b>${esc(fv.rateText)}${fv.changeText ? ` <small>${esc(fv.changeText)}</small>` : ''}</b></div>` : '';
-    // ставки фонда и облигаций — с уровня «Вкладчик»; текст из Engine.ratesView
-    const rv = E.ratesView(S);
-    const rates = rv ? `<div class="regime fx"><span>${esc(rv.label)} ${q('bonds')}</span><b>${esc(rv.text)}</b></div>` : '';
-    // налог на доход от вложений и льгота — с «Вкладчика» в стране с налогом; текст из Engine.ratesView
-    const tax = rv && rv.tax ? `<div class="regime fx"><span>${esc(rv.tax.label)} ${q('tax')}</span><b>${esc(rv.tax.text)}</b></div>` : '';
+    const fourth = fv
+      ? `<div><span>${esc(fv.label)} ${q('fx')}</span><b>${esc(D.CURRENCY_TEXT.rate(fv.rate))}${fv.changeText ? ` <small>${esc(fv.changeText)}</small>` : ''}</b></div>`
+      : `<div><span>${ET.mortgage}</span><b>${pct(m.keyRate + C.mortgageSpread)}</b></div>`;
     return `
-      <div class="card">
-        <h2>Экономика ${m.crisis ? '<span class="tag bad">кризис</span>' : ''}</h2>
-        ${regime}${fx}${rates}${tax}
+      <div class="card"${inert()}>
+        <h2>${ET.title} ${m.crisis ? `<span class="tag bad">${ET.crisis}</span>` : ''} ${linkBtn('economy', ET.more)}</h2>
+        ${regime}
         <div class="eco">
-          <div><span>Ключевая ставка ${q('keyRate')}</span><b>${pct(m.keyRate)}</b></div>
-          <div><span>Вклады</span><b>${pct(m.depositRate)}</b></div>
-          <div><span>Ипотека</span><b>${pct(m.keyRate + C.mortgageSpread)}</b></div>
-          <div><span>Кредитка</span><b>${pct(m.keyRate + C.cardSpread)}</b></div>
+          <div><span>${ET.key} ${q('keyRate')}</span><b>${pct(m.keyRate)}</b></div>
+          ${fourth}
+          <div><span>${ET.deposits}</span><b>${pct(m.depositRate)}</b></div>
+          <div><span>${ET.card}</span><b>${pct(m.keyRate + C.cardSpread)}</b></div>
         </div>
-        ${p ? `<div class="sub">Прошлый год:</div>
-        <div class="eco">
-          <div><span>Инфляция ${q('inflation')}</span><b>${pct(p.inflation)}</b></div>
-          <div><span>Акции</span><b class="${(1 + p.stockShock) * (1 + p.stockReturn) - 1 >= 0 ? 'pos' : 'neg'}">${signed2((1 + p.stockShock) * (1 + p.stockReturn) - 1)}</b></div>
-          <div><span>Недвижимость</span><b>${signed2(p.houseGrowth)}</b></div>
-          <div><span>Цены с начала</span><b>×${S.priceIndex >= 100 ? Math.round(S.priceIndex).toLocaleString('ru-RU') : S.priceIndex.toFixed(2).replace('.', ',')}</b></div>
-        </div>` : '<div class="sub">Доходность акций и инфляцию этого года ты узнаешь только в конце года — как в жизни.</div>'}
       </div>`;
   }
   const signed2 = (x) => (x > 0 ? '+' : '') + pct(x);
 
+  // «Советник»: самый важный совет целиком и «ещё N →» в окно со всеми
   function renderAdvisor() {
-    const items = E.advice(S).map((a) => `<li class="adv ${a.type}">${esc(a.text)}</li>`).join('');
-    return `<div class="card"><h2>Советник</h2><ul class="advice">${items}</ul></div>`;
+    const all = E.advice(S), a = all[0];
+    return `<div class="card"${inert()}><h2>Советник ${all.length > 1 ? linkBtn('advice', ST.more(all.length - 1)) : ''}</h2>
+      <ul class="advice"><li class="adv ${a.type}">${esc(a.text)}</li></ul></div>`;
   }
 
+  // «Журнал»: три последние записи и «весь →» в окно
   function renderJournal() {
-    // запись уведомления открывает его результат с уроком
-    const items = S.log.slice(0, 14).map((l) => {
-      const k = ui.notes.findIndex((n) => n.age === l.age && n.text === l.text);
-      const text = k < 0 ? esc(l.text) : `<button class="log-link" data-act="notice" data-k="${k}" title="${esc(T.toastHint)}">${esc(l.text)}</button>`;
-      return `<li class="log ${l.type}"><span>${l.age}</span>${text}</li>`;
-    }).join('');
-    return `<div class="card"><h2>Журнал</h2><ul class="journal">${items}</ul></div>`;
+    return `<div class="card"><h2>${ST.journalTitle} ${S.log.length > 3 ? linkBtn('journal', ST.all) : ''}</h2><ul class="journal">${journalItems(S.log.slice(0, 3), false)}</ul></div>`;
   }
 
   function renderGame() {
     const years = E.gameYears(S);
     const progress = ((S.year - 1) / years) * 100;
     const live = S.phase === 'live';
-    const pf = E.portfolio(S);
+    const p = E.portfolio(S);
     app.innerHTML = `
       <header class="top">
         <div class="brand">Сорок лет</div>
@@ -558,39 +601,27 @@
           <button class="btn btn-ghost" data-act="restart">Заново</button>
         </div>
       </header>
-      ${live ? `<div id="lane" class="lane">${renderLane()}</div>` : ''}
       <main class="grid ${live ? 'is-live' : ''}">
-        <section class="col-left" ${live ? 'inert' : ''}>${renderCapital(pf)}${renderLife()}${renderFamily()}</section>
-        <section class="col-mid" ${live ? 'inert' : ''}>
-          ${renderBudget()}${renderLifestyle()}${renderPortfolio(pf)}${renderDecisions()}
-          ${live ? `<div class="sub live-note">${esc(T.busy)}</div>` : `<button class="btn btn-primary btn-big" data-act="liveYear">${esc(T.live)}</button>`}
+        <section class="col-left">${renderCapital(p)}${renderLife()}${renderFamily()}</section>
+        <section class="col-mid">
+          ${renderBudget()}
+          ${live ? `<div id="lane" class="card lane o-3">${renderLane()}</div>` : renderDecisions()}
+          ${live ? `<div class="sub live-note o-4">${esc(T.busy)}</div>` : `<button class="btn btn-primary btn-big o-4" data-act="liveYear">${esc(T.live)}</button>`}
         </section>
         <section class="col-right">
-          <div class="col-wrap" ${live ? 'inert' : ''}>${renderEconomy()}${renderAdvisor()}
-          <div class="card"><h2>Капитал по годам <small>в ценах старта</small></h2><canvas id="chart" height="190"></canvas>
-            <div class="legend"><span class="lg nw">капитал</span><span class="lg debt">долги</span></div></div></div>
+          ${renderEconomy()}${renderAdvisor()}
+          <div class="card chart-card"${inert()}><h2><span title="${ST.chartSub}">${ST.chartTitle}</span>
+            <span class="legend h-right"><span class="lg nw">капитал</span><span class="lg debt">долги</span></span></h2><canvas id="chart" height="90"></canvas></div>
           ${renderJournal()}
         </section>
       </main>`;
     drawChart($('#chart'), S.history, false);
-    updateMortgageEstimate();
   }
 
   function render() {
     if (!S || ui.setupOpen) return renderStart();
     if (S.over) return renderFinal();
     renderGame();
-  }
-
-  function updateMortgageEstimate() {
-    const el = $('#mortgage-est');
-    if (!el || S.home) return;
-    const price = E.homePrice(S), down = num(ui.down);
-    if (!down) { el.textContent = ''; return; }
-    if (down < price * C.minDown) { el.textContent = `Мало: нужно минимум ${money(price * C.minDown)}.`; return; }
-    if (down >= price) { el.textContent = 'Покупка без ипотеки.'; return; }
-    const pmt = E.annuity(price - down, S.macro.keyRate + C.mortgageSpread, C.mortgageYears);
-    el.textContent = `Платёж ≈ ${money(pmt)} в год (${money(pmt / 12)}/мес), переплата ≈ ${money(pmt * C.mortgageYears - (price - down))}.`;
   }
 
   // ---------- График ----------
@@ -928,9 +959,12 @@
   }
 
   // ---------- Словарь ----------
+  // окно, из которого открыт словарь (портфель, решение с введённой суммой, «Экономика», журнал): «Закрыть» возвращает к нему
+  let glossaryBack = null;
   function showGlossary(term) {
+    if (modalKind !== 'glossary') glossaryBack = ['portfolio', 'decision', 'economy', 'journal'].includes(modalKind) ? { kind: modalKind, dec: dec && Object.assign({}, dec) } : null;
     const items = D.GLOSSARY.map((g) => `<div class="gl ${g.id === term ? 'hl' : ''}" id="gl-${g.id}"><b>${esc(g.term)}</b><p>${esc(g.text)}</p></div>`).join('');
-    openModal(`<h2>Словарь</h2><div class="glossary">${items}</div><button class="btn btn-primary btn-big" data-modal="close">Закрыть</button>`, true);
+    openModal(`<h2>Словарь</h2><div class="glossary">${items}</div><button class="btn btn-primary btn-big" data-modal="close">Закрыть</button>`, true, 'glossary');
     if (term) { const el = document.getElementById('gl-' + term); if (el) el.scrollIntoView({ block: 'center' }); }
   }
 
@@ -943,20 +977,31 @@
     return res;
   }
 
-  app.addEventListener('input', (e) => {
-    if (e.target.id === 'amount') ui.amount = e.target.value;
-    if (e.target.id === 'down') { ui.down = e.target.value; updateMortgageEstimate(); }
-    if (e.target.id === 'loan') ui.loan = e.target.value;
+  // Поля окон: сумма «Портфеля» (в подшаге — живой итог сделки) и сумма окна решения (живой расчёт движка)
+  modal.addEventListener('input', (e) => {
+    if (e.target.id === 'pf-amount') { ui.amount = e.target.value; updateDealPreview(); }
+    if (e.target.id === 'dec-amount' && dec) { dec.amount = e.target.value; updateDecision(); }
   });
-
-  app.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target.id === 'amount') { e.preventDefault(); doAct('deposit', num(ui.amount)); }
+  // Enter: в поле «Портфеля» — «положить на вклад» (в подшаге — подтвердить сделку), в окне решения — кнопка действия
+  modal.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    if (e.target.id === 'pf-amount' && pf) {
+      e.preventDefault();
+      if (pf.step === 'list') {
+        if (!num(ui.amount)) return toast({ ok: false, msg: PT.noAmount });
+        pfAct('deposit', num(ui.amount));
+      } else {
+        const v = E.dealView(S, pf.step, dealOpts());
+        if (v && v.can) pfAct(v.act, ...v.args);
+      }
+    }
+    if (e.target.id === 'dec-amount') { e.preventDefault(); decisionOk(); }
   });
 
   app.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled) return;
-    const act = b.dataset.act, amount = num(ui.amount);
+    const act = b.dataset.act;
     switch (act) {
       case 'newGame': startNewGame(); break;
       case 'continue': {
@@ -1000,47 +1045,30 @@
       case 'lifestyle': doAct('lifestyle', +b.dataset.i); break;
       case 'kidSpend': case 'kidPlans': case 'parentHelp': doAct(act, b.dataset.id); break;
       case 'household': showHousehold(); break;
-      case 'fill': ui.amount = String(Math.floor(S.cash * +b.dataset.frac)); render(); break;
-      case 'fillCushion': {
-        // подушка — по вкладу и фонду ликвидности вместе (Engine.cushion)
-        const c = E.cushion(S);
-        ui.amount = String(c.gap);
-        render(); toast({ ok: true, msg: `Подушка на 6 месяцев: ${money(c.target)}. ${c.where} не хватает ${money(c.need)}.` });
+      // карточка «Капитал и портфель» и «Портфель →»: окно при планировании, на ленте — подсказка
+      case 'portfolio':
+        if (S.phase === 'live') toast({ ok: true, msg: PT.liveToast });
+        else if (S.phase === 'plan') { pf = null; showPortfolio(); }
         break;
-      }
-      case 'fillDown': ui.down = String(Math.ceil(E.homePrice(S) * C.minDown / 1000) * 1000); render(); break;
-      case 'deposit': case 'withdraw': case 'buyFx': case 'sellFx': case 'buyStocks': case 'sellStocks': case 'payCard':
-      case 'buyFund': case 'sellFund':
-        if (!amount) return toast({ ok: false, msg: 'Введи сумму в поле «Сумма»' });
-        doAct(act, amount); break;
-      // окно сделки поверх панели: срочный вклад или облигации
-      case 'termDeal': showDeal('terms'); break;
-      case 'bondDeal': showDeal('bonds'); break;
-      case 'prepay':
-        if (!amount) return toast({ ok: false, msg: 'Введи сумму в поле «Сумма» в «Портфеле»' });
-        doAct('prepay', +b.dataset.id, amount); break;
       case 'repeatPlan': doAct('repeatPlan'); break;
-      // переключатели панели «Портфель» — только UI-состояние, движок не вызывается
-      case 'panel': ui.panel.open = !ui.panel.open; save(); render(); break;
-      case 'group': ui.panel.closed[b.dataset.id] = !ui.panel.closed[b.dataset.id]; save(); render(); break;
-      case 'takeLoan': {
-        const a = num(ui.loan);
-        if (!a) return toast({ ok: false, msg: 'Введи сумму кредита' });
-        if (doAct('takeLoan', a).ok) { ui.loan = ''; render(); }
-        break;
-      }
-      case 'buyHome': {
-        const d = num(ui.down);
-        if (!d) return toast({ ok: false, msg: 'Введи первый взнос' });
-        if (doAct('buyHome', d).ok) { ui.down = ''; render(); }
-        break;
-      }
-      case 'sellHome':
-        if (confirm('Продать квартиру? Ты снова будешь снимать жильё.')) doAct('sellHome');
-        break;
-      case 'course': case 'jobHunt': case 'insurance': case 'lifeInsurance': doAct(act); break;
+      case 'decision': showDecision(b.dataset.id); break;
+      case 'economy': showEconomy(); break;
+      case 'advice': showAdvice(); break;
+      case 'journal': showJournal(); break;
     }
   });
+
+  // Кнопки строк окна «Портфель»: сумма — из поля окна; сделки — подшагом в том же окне
+  const AMOUNT_ACTS = ['deposit', 'withdraw', 'buyFx', 'sellFx', 'buyStocks', 'sellStocks', 'payCard', 'buyFund', 'sellFund'];
+  function portfolioButton(a, id) {
+    const amount = num(ui.amount);
+    if (a === 'termDeal' || a === 'bondDeal') { pf.step = a === 'termDeal' ? 'terms' : 'bonds'; pf.term = null; pf.renew = true; return showPortfolio(); }
+    if (a === 'repeatPlan') return pfAct('repeatPlan');
+    if (AMOUNT_ACTS.includes(a) || a === 'prepay') {
+      if (!amount) return toast({ ok: false, msg: PT.noAmount });
+      return a === 'prepay' ? pfAct('prepay', +id, amount) : pfAct(a, amount);
+    }
+  }
 
   modal.addEventListener('click', (e) => {
     const b = e.target.closest('[data-modal]');
@@ -1065,21 +1093,54 @@
         else showNextEvent();
         break;
       case 'close': onClose(); break;
-      // окно сделки: срок, продление, подтверждение, кнопки вкладов и выпусков
-      case 'dealTerm': if (deal) { deal.term = +b.dataset.t; showDeal(null, true); } break;
-      case 'dealRenew': if (deal) { deal.renew = b.dataset.on === 'true'; showDeal(null, true); } break;
-      case 'dealOk': {
-        const v = deal && E.dealView(S, deal.kind, { amount: num(ui.amount), term: deal.term, renew: deal.renew });
-        if (v && v.can) dealAct(v.act, ...v.args);
+      // окно «Портфель»: поле суммы, кнопки строк, подшаг сделки (срок, продление, подтверждение, вклады и выпуски)
+      case 'fill': if (pf) { ui.amount = String(Math.floor(S.cash * +b.dataset.frac)); setAmount(); } break;
+      case 'fillCushion': if (pf) {
+        // подушка — по вкладу и фонду ликвидности вместе (Engine.cushion)
+        const c = E.cushion(S);
+        ui.amount = String(c.gap); setAmount();
+        toast({ ok: true, msg: `Подушка на 6 месяцев: ${money(c.target)}. ${c.where} не хватает ${money(c.need)}.` });
         break;
       }
-      case 'dealLot': dealAct(b.dataset.act, +b.dataset.id); break;
+      case 'pfAct': if (pf) portfolioButton(b.dataset.a, b.dataset.id); break;
+      case 'pfBack': if (pf) { pf.step = 'list'; showPortfolio(); } break;
+      case 'dealTerm': if (pf) { pf.term = +b.dataset.t; showPortfolio(true); } break;
+      case 'dealRenew': if (pf) { pf.renew = b.dataset.on === 'true'; showPortfolio(true); } break;
+      case 'dealOk': {
+        const v = pf && pf.step !== 'list' && E.dealView(S, pf.step, dealOpts());
+        if (v && v.can) pfAct(v.act, ...v.args);
+        break;
+      }
+      case 'dealLot': if (pf) pfAct(b.dataset.a, +b.dataset.id); break;
+      // окно крупного решения
+      case 'decMin': if (dec) {
+        const inp = modalCard.querySelector('#dec-amount'), v = decView();
+        dec.amount = String((v.field && v.field.min) || ''); if (inp) inp.value = dec.amount;
+        updateDecision();
+        break;
+      }
+      case 'decOk': decisionOk(); break;
+      // запись уведомления в окне журнала
+      case 'notice': { const n = ui.notes[+b.dataset.k]; if (n) showEventResult(n.r); break; }
     }
   });
+  // Быстрая доля в поле суммы окна «Портфель»: поле и итог подшага без перерисовки окна
+  function setAmount() {
+    const inp = modalCard.querySelector('#pf-amount');
+    if (inp) inp.value = ui.amount;
+    updateDealPreview();
+  }
 
-  // «Закрыть» у словаря и домохозяйства: если под ними было окно события, оно открывается снова
+  // «Закрыть» у словаря и домохозяйства: если под ними было окно события, оно открывается снова;
+  // словарь, открытый из окна «Портфель», возвращает к нему
   function onClose() {
-    if (S && !S.over && S.phase === 'news') showNextEvent();
+    const back = modalKind === 'glossary' ? glossaryBack : null;
+    glossaryBack = null;
+    if (back && back.kind === 'portfolio' && pf && S && S.phase === 'plan') showPortfolio();
+    else if (back && back.kind === 'decision' && back.dec && S && S.phase === 'plan') showDecision(back.dec.id, back.dec.amount);
+    else if (back && back.kind === 'economy' && S && !S.over) showEconomy();
+    else if (back && back.kind === 'journal' && S && !S.over) showJournal();
+    else if (S && !S.over && S.phase === 'news') showNextEvent();
     else if (S && !S.over && S.phase === 'live' && ui.bigNotice) showBigNotice();
     else if (S && !S.over && ui.openId && S.pending.includes(ui.openId)) showEvent(ui.openId, ui.openForced);
     else closeModal();
