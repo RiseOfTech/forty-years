@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Макет: экран-пульт — Сорок лет</title>
+<style>
+  :root {
+    --bg: #f3efe8; --card: #fdfcf7; --line: #e7e2d8; --ink: #22201c; --mute: #7a756b;
+    --green: #2e7d5b; --green-soft: #e3f1e9; --red: #c0392b; --amber: #f7ecd6; --amber-line: #d9a441;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  button { font: inherit; cursor: pointer; }
+  .top { display: flex; align-items: center; gap: 14px; padding: 10px 20px; }
+  .top h1 { font-size: 17px; margin: 0; }
+  .top .age { font-size: 20px; font-weight: 700; }
+  .top .age small { font-size: 13px; font-weight: 400; color: var(--mute); }
+  .progress { flex: 1; height: 4px; background: var(--line); border-radius: 2px; }
+  .progress i { display: block; width: 2.5%; height: 100%; background: var(--green); border-radius: 2px; }
+  .top a { color: var(--mute); text-decoration: none; font-size: 13px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--card); }
+  .seg button { border: 0; background: none; padding: 4px 10px; font-size: 12px; color: var(--mute); }
+  .seg button.on { background: var(--green-soft); color: var(--green); font-weight: 600; }
+
+  .grid { display: grid; grid-template-columns: 290px 1fr 290px; gap: 14px; padding: 0 20px 14px; max-width: 1280px; margin: 0 auto; }
+  .col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .card { background: var(--card); border-radius: 14px; padding: 12px 14px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+  .card h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--mute); display: flex; justify-content: space-between; align-items: baseline; }
+  .card h3 a, .linkish { color: var(--green); text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 12px; cursor: pointer; background: none; border: 0; padding: 0; }
+  .row { display: flex; justify-content: space-between; padding: 3px 0; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .mute { color: var(--mute); } .pos { color: var(--green); } .neg { color: var(--red); }
+  .q { display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--line); font-size: 10px; color: var(--mute); vertical-align: 1px; }
+
+  /* Капитал + портфель */
+  .cap { cursor: pointer; transition: box-shadow .15s; }
+  .cap:hover { box-shadow: 0 0 0 2px var(--green-soft), 0 1px 2px rgba(0,0,0,.04); }
+  .cap .big { font-size: 26px; font-weight: 750; letter-spacing: -.01em; }
+  .cap .delta { font-size: 12px; }
+  .bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin: 10px 0 6px; background: var(--line); }
+  .bar i { display: block; height: 100%; }
+  .legend { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; font-size: 13px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .yield { margin-top: 8px; padding: 6px 8px; border-radius: 8px; font-size: 12px; background: var(--green-soft); }
+  .yield.warn { background: var(--amber); }
+  .cap-actions { display: flex; gap: 6px; margin-top: 10px; }
+  .btn { border: 1px solid var(--line); background: var(--card); border-radius: 9px; padding: 7px 12px; font-weight: 600; }
+  .btn:hover { border-color: #cfc8b9; }
+  .btn-primary { background: var(--green); color: #fff; border-color: var(--green); }
+  .btn-primary:hover { background: #276b4e; }
+  .btn-sm { padding: 3px 9px; font-size: 12px; font-weight: 500; border-radius: 7px; }
+  .grow { flex: 1; }
+
+  .happy { height: 6px; background: var(--line); border-radius: 3px; margin: 4px 0 6px; }
+  .happy i { display: block; height: 100%; width: 60%; background: #d4a017; border-radius: 3px; }
+
+  /* Бюджет */
+  .budget .total { display: flex; justify-content: space-between; background: var(--green-soft); border-radius: 9px; padding: 7px 10px; margin-top: 6px; font-weight: 600; color: var(--green); }
+  .budget .total b { font-size: 17px; }
+  .levels { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+  .levels button { border: 1px solid var(--line); background: var(--card); border-radius: 9px; padding: 5px 4px; font-size: 12px; text-align: center; line-height: 1.25; }
+  .levels button b { display: block; font-size: 13px; }
+  .levels button.on { border-color: var(--green); background: var(--green-soft); }
+
+  /* Решения */
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .tile { border: 1px solid var(--line); background: var(--card); border-radius: 11px; padding: 8px 10px; text-align: left; }
+  .tile:hover { border-color: var(--green); }
+  .tile b { display: block; font-size: 13px; }
+  .tile span { font-size: 11.5px; color: var(--mute); }
+  .tile.done { background: var(--green-soft); border-color: var(--green); }
+  .tile.locked { opacity: .45; cursor: default; }
+  .live-btn { width: 100%; padding: 13px; font-size: 16px; border-radius: 12px; }
+
+  /* Экономика */
+  .eco { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .eco div { background: #f6f3ec; border-radius: 8px; padding: 5px 8px; font-size: 12px; color: var(--mute); }
+  .eco div b { display: block; color: var(--ink); font-size: 14px; }
+  .eco .regime { grid-column: span 2; background: var(--green-soft); color: var(--green); display: flex; justify-content: space-between; }
+  .eco .regime b { display: inline; color: var(--green); }
+  .advice { background: var(--amber); border-left: 3px solid var(--amber-line); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; }
+  .journal div { font-size: 12.5px; padding: 3px 0; display: flex; gap: 8px; }
+  .journal div + div { border-top: 1px solid var(--line); }
+  .journal .a { color: var(--mute); min-width: 18px; }
+  svg.chart { width: 100%; height: 90px; display: block; }
+
+  /* Лента */
+  .lane { display: none; }
+  .lane.on { display: block; }
+  .months { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; margin: 8px 0; }
+  .months div { height: 34px; border-radius: 6px; background: #f6f3ec; font-size: 10.5px; color: var(--mute); display: grid; place-items: center; position: relative; }
+  .months div.past { background: var(--green-soft); color: var(--green); }
+  .months div.now { outline: 2px solid var(--green); }
+  .months div .mk { position: absolute; top: -9px; font-size: 14px; }
+
+  /* Окна */
+  .modal { position: fixed; inset: 0; background: rgba(34,32,28,.38); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+  .modal.on { display: flex; }
+  .sheet { background: var(--card); border-radius: 16px; width: 560px; max-width: 100%; max-height: 92vh; overflow: auto; padding: 16px 18px; box-shadow: 0 12px 40px rgba(0,0,0,.18); }
+  .sheet.narrow { width: 420px; }
+  .sheet-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .sheet-head h2 { margin: 0; font-size: 18px; }
+  .x { border: 0; background: none; font-size: 22px; color: var(--mute); line-height: 1; }
+  .amount { display: flex; gap: 6px; align-items: center; background: #f6f3ec; border-radius: 10px; padding: 8px; margin-bottom: 10px; position: sticky; top: -16px; z-index: 1; }
+  .amount input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 15px; background: #fff; }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: #fff; border-radius: 14px; padding: 3px 8px; font-size: 11.5px; }
+  .grp { border: 1px solid var(--line); border-radius: 11px; margin-bottom: 8px; }
+  .grp-h { display: flex; justify-content: space-between; padding: 7px 10px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--mute); font-weight: 600; }
+  .grp-h b { color: var(--ink); letter-spacing: 0; font-size: 13px; }
+  .pos-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--line); }
+  .pos-row small { display: block; color: var(--mute); font-size: 11.5px; }
+  .pos-row .v { text-align: right; font-weight: 600; white-space: nowrap; }
+  .pos-row .v small { font-weight: 400; }
+  .pos-row .acts { display: flex; gap: 4px; }
+  .sub-sheet { background: #f6f3ec; border-radius: 10px; padding: 10px; margin: 0 10px 10px; display: none; }
+  .sub-sheet.on { display: block; }
+  .opt { display: flex; gap: 6px; margin: 6px 0; flex-wrap: wrap; }
+  .opt button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 4px 9px; font-size: 12px; }
+  .opt button.on { border-color: var(--green); background: var(--green-soft); color: var(--green); font-weight: 600; }
+  .report .row { font-size: 14px; }
+  .happened { margin-top: 10px; border: 1px solid var(--line); border-radius: 11px; padding: 8px 10px; }
+  .happened h4 { margin: 0 0 4px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--mute); }
+  .happened div { display: flex; gap: 8px; padding: 4px 0; font-size: 13px; }
+  .happened div + div { border-top: 1px solid var(--line); }
+  .happened .m { color: var(--mute); min-width: 52px; }
+  .event-big { text-align: center; }
+  .event-big .ic { font-size: 42px; }
+  .event-big .sum { font-size: 22px; font-weight: 700; color: var(--red); margin: 6px 0; }
+  .paid { background: #f6f3ec; border-radius: 9px; padding: 8px 10px; text-align: left; font-size: 13px; margin: 10px 0; }
+
+  .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 9px 14px; border-radius: 10px; font-size: 13px; display: none; z-index: 20; max-width: 90vw; }
+  .toast.on { display: block; }
+
+  /* Линия «конец экрана 1280×720» */
+  .fold { position: absolute; left: 0; right: 0; top: 640px; border-top: 2px dashed var(--red); pointer-events: none; display: none; z-index: 5; }
+  .fold span { position: absolute; right: 8px; top: -18px; font-size: 11px; color: var(--red); background: var(--bg); padding: 0 4px; }
+  body.show-fold .fold { display: block; }
+  .mock-bar { position: fixed; right: 10px; bottom: 10px; display: flex; gap: 6px; z-index: 30; }
+  .mock-bar .btn { font-size: 11px; padding: 4px 8px; opacity: .8; }
+
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: minmax(0, 1fr); padding: 0 10px 10px; gap: 10px; }
+    .top { padding: 8px 10px; flex-wrap: wrap; gap: 8px; }
+    .progress { order: 9; flex-basis: 100%; }
+    .col { display: contents; }
+    .col > * { order: 5; }
+    #cap { order: 1; } .budget { order: 2; } #planCard, #lane { order: 3; } #liveBtn { order: 4; }
+    .tiles { grid-template-columns: repeat(2, 1fr); }
+    .levels { grid-template-columns: repeat(2, 1fr); }
+    .sheet { width: 100%; max-height: 100vh; border-radius: 14px; }
+    .pos-row { grid-template-columns: 1fr auto; }
+    .pos-row .acts { grid-column: span 2; justify-content: flex-end; }
+  }
+</style>
+</head>
+<body>
+<div class="fold"><span>конец экрана ноутбука (1280×720 минус браузер)</span></div>
+
+<header class="top">
+  <h1>Сорок лет</h1>
+  <span class="age">22 <small>года · год 1 из 40</small></span>
+  <div class="progress"><i></i></div>
+  <div class="seg" id="diff"><button data-d="novice">Новичок</button><button data-d="depositor" class="on">Вкладчик</button></div>
+  <a href="#">Словарь</a><a href="#">Заново</a>
+</header>
+
+<main class="grid">
+  <!-- Левая колонка: деньги и жизнь -->
+  <section class="col col-l">
+    <div class="card cap" id="cap" title="Открыть портфель">
+      <h3>Капитал и портфель <span class="q">?</span></h3>
+      <div class="big" id="capTotal">3,00 млн ₽</div>
+      <div class="delta mute">за год <b class="pos" id="capYear">+0 ₽</b> · всего <b class="neg">−3 тыс ₽</b></div>
+      <div class="bar" id="capBar"></div>
+      <div class="legend" id="capLegend"></div>
+      <div class="yield warn" id="capYield"></div>
+      <div class="cap-actions">
+        <button class="btn btn-primary grow" data-open="portfolio">Портфель →</button>
+        <button class="btn" id="repeat" title="Как в прошлом году: разложить наличные в тех же долях">↻ Повторить</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Жизнь <span>счастье <b style="color:var(--ink)">60</b></span></h3>
+      <div class="happy"><i></i></div>
+      <div class="row"><span>💼 Зарплата</span><b>50 тыс ₽/мес</b></div>
+      <div class="row"><span>🏠 Жильё</span><b>аренда</b></div>
+      <div class="row"><span>🩺 ДМС · 🛡 Страховка</span><b id="insState">нет · нет</b></div>
+    </div>
+
+    <div class="card">
+      <h3>Семья <button class="linkish" data-open="family">Подробнее →</button></h3>
+      <div class="row"><span>💑 Партнёр</span><b>пока нет</b></div>
+      <div class="row"><span>👵 Родители</span><b>здоровы</b></div>
+      <div class="row"><span>👶 Планы на детей</span><b>не сейчас</b></div>
+    </div>
+  </section>
+
+  <!-- Средняя колонка: решения хода -->
+  <section class="col col-c">
+    <div class="card budget">
+      <h3>Бюджет на этот год <span class="q">?</span></h3>
+      <div class="row"><span>Зарплата</span><span><b class="pos">+600 тыс ₽</b> <small class="mute">50 тыс/мес</small></span></div>
+      <div class="row"><span>Жизнь (<span id="lvlName">обычный</span>)</span><span><b class="neg" id="lifeCost">−492 тыс ₽</b> <small class="mute" id="lifeMon">41 тыс/мес</small></span></div>
+      <div class="row"><span>Аренда</span><span><b class="neg">−216 тыс ₽</b> <small class="mute">18 тыс/мес</small></span></div>
+      <div class="total"><span>Останется за год <small style="font-weight:400" id="rate">· норма сбережений 17%</small></span><b id="left">+104 тыс ₽</b></div>
+      <div class="levels" id="levels">
+        <button data-l="0" title="Готовишь дома, без лишних трат"><b>Экономный</b>30 тыс/мес</button>
+        <button data-l="1" class="on" title="Кафе по выходным, отпуск раз в год"><b>Обычный</b>41 тыс/мес</button>
+        <button data-l="2" title="Хорошая квартира, такси, путешествия"><b>Комфортный</b>60 тыс/мес</button>
+        <button data-l="3" title="Брендовые вещи, рестораны, лучшие курорты"><b>Роскошный</b>90 тыс/мес</button>
+      </div>
+    </div>
+
+    <div class="card" id="planCard">
+      <h3>Крупные решения <span class="mute" style="text-transform:none;letter-spacing:0">нажми, чтобы открыть</span></h3>
+      <div class="tiles">
+        <button class="tile" data-dec="flat"><b>🏠 Квартира</b><span>5 млн · взнос от 1 млн</span></button>
+        <button class="tile" data-dec="loan"><b>💳 Потребкредит</b><span>до 600 тыс · 11,6%</span></button>
+        <button class="tile" data-dec="study"><b>🎓 Обучение</b><span>150 тыс · шанс 85%</span></button>
+        <button class="tile" data-dec="job"><b>🔎 Искать работу</b><span>шанс ~45%</span></button>
+        <button class="tile" data-dec="dms"><b>🩺 ДМС</b><span>15 тыс ₽ в год</span></button>
+        <button class="tile" data-dec="life"><b>🛡 Страховка жизни</b><span>2 тыс ₽ в год</span></button>
+      </div>
+    </div>
+
+    <div class="card lane" id="lane">
+      <h3>Год идёт <span id="laneMonth">январь</span></h3>
+      <div class="months" id="months"></div>
+      <div class="mute" style="font-size:12px">На ленте портфель только для просмотра. Крупные события останавливают год, мелкие — уведомлением; все попадут в «Итоги года».</div>
+    </div>
+
+    <button class="btn btn-primary live-btn" id="liveBtn">Прожить год →</button>
+  </section>
+
+  <!-- Правая колонка: мир -->
+  <section class="col col-r">
+    <div class="card">
+      <h3>Экономика <button class="linkish" data-open="eco">Подробнее →</button></h3>
+      <div class="eco">
+        <div class="regime">Режим <b>Рост · 1-й год</b></div>
+        <div>Ключевая ставка<b>2,6%</b></div>
+        <div>Доллар<b>100 ₽</b></div>
+        <div>Вклады<b>1,1%</b></div>
+        <div>Кредитка<b>22,6%</b></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Советник</h3>
+      <div class="advice" id="advice"></div>
+    </div>
+
+    <div class="card">
+      <h3>Капитал по годам <span class="mute" style="text-transform:none;letter-spacing:0">в ценах старта</span></h3>
+      <svg class="chart" viewBox="0 0 260 90" preserveAspectRatio="none">
+        <line x1="0" y1="85" x2="260" y2="85" stroke="#e7e2d8"/>
+        <line x1="0" y1="45" x2="260" y2="45" stroke="#f0ece4"/>
+        <polyline points="0,80 6,79" fill="none" stroke="#2e7d5b" stroke-width="2.5"/>
+        <text x="0" y="12" font-size="10" fill="#7a756b">22</text><text x="240" y="12" font-size="10" fill="#7a756b">62</text>
+      </svg>
+    </div>
+
+    <div class="card journal">
+      <h3>Журнал <button class="linkish" data-open="journal">весь →</button></h3>
+      <div id="jr"><div><span class="a">22</span><span>Тебе 22 года. Первая работа, съёмная квартира и 60 тыс ₽ на счёте. Вперёд!</span></div></div>
+    </div>
+  </section>
+</main>
+
+<div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
+<div class="toast" id="toast"></div>
+
+<div class="mock-bar">
+  <button class="btn" id="foldBtn">линия экрана</button>
+  <button class="btn" id="resetBtn">сброс</button>
+</div>
+
+<script>
+/* Макет: все числа выдуманные, логика — только чтобы покликать */
+const fmt = (x) => {
+  const a = Math.abs(x), s = x < 0 ? '−' : '';
+  if (a >= 1e6) return s + (a / 1e6).toFixed(2).replace('.', ',') + ' млн ₽';
+  if (a >= 1e3) return s + Math.round(a / 1e3) + ' тыс ₽';
+  return s + Math.round(a) + ' ₽';
+};
+const $ = (s) => document.querySelector(s);
+const INIT = { cash: 700000, fund: 200000, dep: 300000, fx: 297000, term: 300000, bond: 400000, idx: 800000, card: 0 };
+let P = { ...INIT }, diff = 'depositor', level = 1, done = {}, events = [], journal = [];
+const LEVELS = [['экономный', 30], ['обычный', 41], ['комфортный', 60], ['роскошный', 90]];
+
+// инструменты: группа, подпись, доходность, кнопки
+const INSTR = [
+  { k: 'cash', g: 'Под рукой', n: '💵 Наличные', r: 0, info: '0% — съедает инфляция', lvl: 1, acts: [] },
+  { k: 'fund', g: 'Под рукой', n: '💧 Фонд ликвидности', r: 1.9, info: '1,9% · забрать в любой день', lvl: 2, acts: ['положить', 'забрать'] },
+  { k: 'dep', g: 'Защита', n: '🏦 Вклад', r: 1.1, info: '1,1% · снять без потерь', lvl: 1, acts: ['положить', 'снять'] },
+  { k: 'fx', g: 'Защита', n: '💱 Валютный счёт', r: 0, info: '2 970 $ · курс 100 ₽ · спред 1%', lvl: 2, acts: ['купить', 'продать'], gain: -3000 },
+  { k: 'term', g: 'Защита', n: '🔒 Срочные вклады', r: 2.6, info: '1 вклад · 2,6% · до 25 лет', lvl: 2, acts: ['открыть'], sub: 'term' },
+  { k: 'bond', g: 'Защита', n: '📜 Облигации', r: 3.3, info: '1 выпуск · купон 3,3%', lvl: 2, acts: ['купить'], sub: 'bond' },
+  { k: 'idx', g: 'Рост', n: '📈 Индекс акций', r: 6, info: 'индекс · в долгую ~6%', lvl: 1, acts: ['купить', 'продать'] },
+];
+const COLORS = { 'Под рукой': '#c9c2b3', 'Защита': '#7fb69a', 'Рост': '#2e7d5b' };
+const visible = () => INSTR.filter((i) => i.lvl === 1 || diff !== 'novice');
+const total = () => visible().reduce((s, i) => s + P[i.k], 0) - P.card;
+
+function renderCap() {
+  const v = visible(), t = total();
+  const idle = P.cash, work = t - idle + P.card;
+  const groups = {};
+  v.forEach((i) => { groups[i.g] = (groups[i.g] || 0) + P[i.k]; });
+  const sum = Object.values(groups).reduce((a, b) => a + b, 0) || 1;
+  $('#capTotal').textContent = fmt(t);
+  $('#capBar').innerHTML = Object.entries(groups).map(([g, x]) => `<i style="width:${(x / sum) * 100}%;background:${COLORS[g]}" title="${g}: ${fmt(x)}"></i>`).join('');
+  $('#capLegend').innerHTML = `
+    <span><i class="dot" style="background:#2e7d5b"></i>Работает</span><b>${fmt(work)}</b>
+    <span><i class="dot" style="background:#c9c2b3"></i>Лежит без дела</span><b>${fmt(idle)}</b>
+    <span><i class="dot" style="background:#c0392b"></i>Долги</span><b>${P.card ? fmt(-P.card) : '0 ₽'}</b>`;
+  const y = v.reduce((s, i) => s + P[i.k] * i.r, 0) / (sum || 1);
+  const ok = y >= 2;
+  $('#capYield').className = 'yield' + (ok ? '' : ' warn');
+  $('#capYield').innerHTML = `Портфель приносит <b>~${y.toFixed(1).replace('.', ',')}%</b> в год при инфляции <b>2%</b> — ${ok ? 'обгоняет инфляцию' : 'деньги понемногу дешевеют'}`;
+  $('#advice').textContent = idle > 100000
+    ? `${fmt(idle)} лежат наличными без процентов. Инфляция 2% съест ~${fmt(idle * 0.02)} за год. Положи на вклад (1,1%) или в акции.`
+    : 'Подушка на месте, деньги работают. Так держать.';
+  document.querySelectorAll('.tile').forEach((el) => el.classList.toggle('done', !!done[el.dataset.dec]));
+  $('#insState').textContent = (done.dms ? 'есть' : 'нет') + ' · ' + (done.life ? 'есть' : 'нет');
+}
+
+function renderBudget() {
+  const [name, mon] = LEVELS[level];
+  const life = Math.round(mon * 12000 * 280 / 492), left = 600000 - life - 216000;
+  $('#lvlName').textContent = name;
+  $('#lifeCost').textContent = fmt(-life);
+  $('#lifeMon').textContent = Math.round(life / 12000) + ' тыс/мес';
+  $('#left').textContent = (left >= 0 ? '+' : '') + fmt(left);
+  $('#left').parentElement.style.background = left >= 0 ? '' : '#f8e1dd';
+  $('#left').parentElement.style.color = left >= 0 ? '' : 'var(--red)';
+  $('#rate').textContent = '· норма сбережений ' + Math.round((left / 600000) * 100) + '%';
+  document.querySelectorAll('#levels button').forEach((b) => b.classList.toggle('on', +b.dataset.l === level));
+}
+
+// ---------- Окна ----------
+function open(html, narrow) {
+  $('#sheet').className = 'sheet' + (narrow ? ' narrow' : '');
+  $('#sheet').innerHTML = html;
+  $('#modal').classList.add('on');
+}
+function close() { $('#modal').classList.remove('on'); renderCap(); }
+const head = (t) => `<div class="sheet-head"><h2>${t}</h2><button class="x" data-close>×</button></div>`;
+let toastT;
+function toast(t, ms) {
+  $('#toast').innerHTML = t; $('#toast').classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => $('#toast').classList.remove('on'), ms || 2600);
+}
+
+function portfolioHtml(openSub) {
+  const v = visible(), groups = [...new Set(v.map((i) => i.g))];
+  const g = (name) => {
+    const items = v.filter((i) => i.g === name);
+    const s = items.reduce((a, i) => a + P[i.k], 0);
+    return `<div class="grp"><div class="grp-h">${name}<b>${fmt(s)}</b></div>
+      ${items.map((i) => `
+        <div class="pos-row">
+          <div>${i.n}<small>${i.info}</small></div>
+          <div class="v">${fmt(P[i.k])}${i.gain ? `<small class="neg"> ${fmt(i.gain)}</small>` : ''}</div>
+          <div class="acts">${i.acts.map((a) => `<button class="btn btn-sm" data-op="${i.k}" data-a="${a}" ${i.sub ? `data-sub="${i.sub}"` : ''}>${a}</button>`).join('')}</div>
+        </div>
+        ${i.sub ? subHtml(i.sub, openSub === i.sub) : ''}`).join('')}</div>`;
+  };
+  return head('Портфель') + `
+    <div class="amount">
+      <input id="amt" inputmode="numeric" placeholder="Сумма, ₽">
+      <div class="chips"><button class="chip" data-p="0.25">25%</button><button class="chip" data-p="0.5">50%</button><button class="chip" data-p="1">все наличные</button><button class="chip" data-p="cushion">до подушки</button></div>
+    </div>
+    <div class="mute" style="font-size:12px;margin:-4px 0 8px">Наличных: <b style="color:var(--ink)">${fmt(P.cash)}</b> · сумма из поля идёт в выбранную кнопку</div>
+    ${groups.map(g).join('')}
+    <div class="grp"><div class="grp-h">Долги<b>${P.card ? fmt(-P.card) : '0 ₽'}</b></div><div class="pos-row"><div class="mute">Долгов нет</div></div></div>
+    <button class="btn btn-primary" style="width:100%" data-close>Готово</button>`;
+}
+function subHtml(kind, on) {
+  if (kind === 'term') return `<div class="sub-sheet ${on ? 'on' : ''}" id="sub-term">
+    <b>Открыть срочный вклад</b>
+    <div class="opt"><button class="on">1 год · 2,1%</button><button>3 года · 2,6%</button></div>
+    <div class="opt"><button class="on">продлевать</button><button>вернуть в наличные</button></div>
+    <div class="mute" style="font-size:12px">Досрочно — проценты сгорают. Налог 25% с процентов в конце срока.</div>
+    <div class="opt"><button class="btn btn-sm btn-primary" data-confirm="term">Открыть</button><button class="btn btn-sm" data-sub-close>Отмена</button></div></div>`;
+  return `<div class="sub-sheet ${on ? 'on' : ''}" id="sub-bond">
+    <b>Купить гособлигации</b>
+    <div class="opt"><button>1 год · 2,8%</button><button>3 года · 3,1%</button><button class="on">5 лет · 3,3%</button><button>10 лет · 3,9%</button></div>
+    <div class="mute" style="font-size:12px">Купон каждый год. Если ставки вырастут — цена упадёт до погашения. Налог 25% с купона.</div>
+    <div class="opt"><button class="btn btn-sm btn-primary" data-confirm="bond">Купить</button><button class="btn btn-sm" data-sub-close>Отмена</button></div></div>`;
+}
+function amt() {
+  const v = parseInt(($('#amt') || {}).value || '0', 10);
+  return isNaN(v) ? 0 : v;
+}
+function move(k, a, x) {
+  const into = ['положить', 'купить', 'открыть'].includes(a);
+  if (!x) return toast('Введи сумму в поле «Сумма»');
+  if (into && x > P.cash) return toast('Столько наличных нет: ' + fmt(P.cash));
+  if (!into && x > P[k]) return toast('Там только ' + fmt(P[k]));
+  P[k] += into ? x : -x; P.cash += into ? -x : x;
+  toast(`${into ? 'Переведено' : 'Выведено'} ${fmt(x)}`);
+  const s = $('#sheet').scrollTop; open(portfolioHtml()); $('#sheet').scrollTop = s;
+}
+
+const DECISIONS = {
+  flat: { t: '🏠 Купить квартиру', d: 'Цена 5,00 млн ₽. Взнос от 1,00 млн ₽, остальное — ипотека под 4,6% на 20 лет.', field: 'Первый взнос', btn: 'Купить',
+    calc: (x) => x < 1e6 ? '<span class="neg">Взнос меньше минимума 1 млн ₽</span>' : `Ипотека ${fmt(5e6 - x)} · платёж ~${fmt((5e6 - x) * 0.0064)}/мес вместо аренды 18 тыс` },
+  loan: { t: '💳 Потребкредит', d: 'До 600 тыс ₽ под 11,6% на 3 года.', field: 'Сумма кредита', btn: 'Взять', calc: (x) => `Платёж ~${fmt(x * 0.033)}/мес, переплата ~${fmt(x * 0.19)}` },
+  study: { t: '🎓 Обучение', d: '150 тыс ₽. С шансом 85% зарплата вырастет на 10%.', btn: 'Учиться' },
+  job: { t: '🔎 Искать работу получше', d: 'Шанс ~45% найти место с зарплатой выше. Неудача ничего не стоит, но в этом году второй попытки не будет.', btn: 'Искать' },
+  dms: { t: '🩺 ДМС', d: '15 тыс ₽ в год. Покрывает 80% расходов на лечение.', btn: 'Оформить' },
+  life: { t: '🛡 Страховка жизни', d: '2 тыс ₽ в год. Если партнёра не станет — 3 годовых дохода партнёра, при инвалидности — годовой доход того, кто болел. На шансы не влияет.', btn: 'Оформить' },
+};
+function decision(k) {
+  const d = DECISIONS[k];
+  if (done[k]) return open(head(d.t) + `<p>Уже сделано в этом году.</p><button class="btn" style="width:100%" data-close>Закрыть</button>`, true);
+  open(head(d.t) + `<p class="mute">${d.d}</p>
+    ${d.field ? `<div class="amount"><input id="decAmt" inputmode="numeric" placeholder="${d.field}">${k === 'flat' ? '<button class="chip" data-min>мин.</button>' : ''}</div><div id="decCalc" class="mute" style="font-size:13px;min-height:18px;margin-bottom:10px"></div>` : ''}
+    <div style="display:flex;gap:8px"><button class="btn btn-primary grow" data-do="${k}">${d.btn}</button><button class="btn" data-close>Отмена</button></div>`, true);
+  const inp = $('#decAmt');
+  if (inp) inp.addEventListener('input', () => { const x = +inp.value || 0; $('#decCalc').innerHTML = x ? d.calc(x) : ''; });
+}
+
+// ---------- Ход года ----------
+const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const MONTHS_FULL = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+const YEAR_EVENTS = [
+  { m: 3, ic: '🚗', t: 'Штраф за парковку', sum: -3000, paid: 'наличными', big: false },
+  { m: 6, ic: '🌊', t: 'Потоп: залило соседей снизу', sum: -120000, paid: 'наличные 80 тыс ₽ + фонд ликвидности 40 тыс ₽', big: true, lesson: 'Страховка квартиры за ~3 тыс ₽ в год покрыла бы ущерб. Подушка спасла от кредитки.' },
+  { m: 9, ic: '🎁', t: 'Премия за проект', sum: 25000, paid: 'в наличные', big: false },
+];
+let month = -1, timer = null;
+function renderMonths() {
+  $('#months').innerHTML = MONTHS.map((n, i) => {
+    const ev = events.find((e) => e.m === i);
+    return `<div class="${i < month ? 'past' : ''} ${i === month ? 'now' : ''}">${ev ? `<span class="mk">${ev.ic}</span>` : ''}${n}</div>`;
+  }).join('');
+  $('#laneMonth').textContent = month >= 0 ? MONTHS_FULL[Math.min(month, 11)] : '';
+}
+function live() {
+  if (!$('#lane').classList.contains('on')) {
+    $('#planCard').style.display = 'none';
+    $('#lane').classList.add('on');
+    $('#cap').classList.add('readonly');
+    $('#liveBtn').textContent = 'Пропустить до события ⏭';
+    events = []; month = -1;
+    tick();
+  } else {
+    // пропуск: до следующего крупного события
+    clearTimeout(timer);
+    while (month < 11) {
+      month++;
+      const ev = YEAR_EVENTS.find((e) => e.m === month);
+      if (ev) { if (hit(ev)) return; }
+    }
+    renderMonths(); setTimeout(report, 300);
+  }
+}
+function hit(ev) {
+  events.push(ev); renderMonths();
+  P.cash += ev.sum;
+  if (ev.big) {
+    P.cash -= ev.sum; P.cash = Math.max(0, P.cash - 80000); P.fund = Math.max(0, P.fund - 40000);
+    renderCap();
+    open(`<div class="event-big"><div class="ic">${ev.ic}</div><div class="mute">${MONTHS_FULL[ev.m]}</div><h2 style="margin:4px 0">${ev.t}</h2>
+      <div class="sum">${fmt(ev.sum)}</div>
+      <div class="paid"><b>Чем заплачено:</b> ${ev.paid}.<br><span class="mute">${ev.lesson}</span></div>
+      <button class="btn btn-primary" style="width:100%" data-resume>Понятно</button></div>`, true);
+    return true;
+  }
+  renderCap();
+  toast(`${ev.ic} <b>${ev.t}</b> ${ev.sum > 0 ? '+' : ''}${fmt(ev.sum)} — ${ev.paid}`);
+  return false;
+}
+function tick() {
+  month++;
+  if (month > 11) { renderMonths(); return setTimeout(report, 300); }
+  const ev = YEAR_EVENTS.find((e) => e.m === month);
+  renderMonths();
+  if (ev && hit(ev)) return;
+  timer = setTimeout(tick, ev ? 900 : 260);
+}
+function report() {
+  const evSum = events.reduce((s, e) => s + e.sum, 0);
+  const [, mon] = LEVELS[level];
+  open(head('Итоги года') + `<div class="mute" style="margin-top:-6px">Тебе было 22</div>
+    <div class="report" style="margin-top:8px">
+      <div class="row"><span>Доходы</span><b class="pos">+600 тыс ₽</b></div>
+      <div class="row"><span>Расходы на жизнь</span><b class="neg">${fmt(-Math.round(mon * 12000 * 280 / 492))}</b></div>
+      <div class="row"><span>Аренда</span><b class="neg">−216 тыс ₽</b></div>
+      <div class="row"><span>События года</span><b class="${evSum >= 0 ? 'pos' : 'neg'}">${evSum >= 0 ? '+' : ''}${fmt(evSum)}</b></div>
+      <div class="row"><span>Акции за год (+8,4%)</span><b class="pos">+67 тыс ₽</b></div>
+      <div class="row"><span>Проценты, купоны, фонд</span><b class="pos">+25 тыс ₽</b></div>
+      <div class="row"><span>Налог на доход от вложений</span><b class="neg">−6 тыс ₽</b></div>
+    </div>
+    <div class="happened"><h4>Что случилось</h4>
+      ${events.map((e) => `<div><span class="m">${MONTHS_FULL[e.m]}</span><span>${e.ic} ${e.t}: <b class="${e.sum >= 0 ? 'pos' : 'neg'}">${e.sum > 0 ? '+' : ''}${fmt(e.sum)}</b> <span class="mute">— ${e.paid}</span></span></div>`).join('')}
+    </div>
+    <button class="btn btn-primary" style="width:100%;margin-top:12px;padding:11px" data-next>Следующий год</button>`);
+  journal = events.map((e) => `${e.ic} ${MONTHS_FULL[e.m]}: ${e.t} (${fmt(e.sum)})`).concat(journal);
+}
+function nextYear() {
+  close();
+  $('#planCard').style.display = '';
+  $('#lane').classList.remove('on');
+  $('#liveBtn').textContent = 'Прожить год →';
+  $('#jr').innerHTML = journal.slice(0, 3).map((t) => `<div><span class="a">22</span><span>${t}</span></div>`).join('');
+  P.idx += 67000; P.cash += 104000; done = {};
+  renderCap();
+}
+
+// ---------- События ----------
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('button, .cap');
+  if (!t) { if (e.target === $('#modal') && !$('#sheet [data-resume], #sheet [data-next]')) close(); return; }
+  const inLane = $('#lane').classList.contains('on');
+  if (t.matches('[data-close]')) return close();
+  if (t.id === 'cap' || t.dataset.open === 'portfolio') {
+    if (inLane) return toast('Год идёт: портфель только для просмотра, управлять — при планировании');
+    return open(portfolioHtml());
+  }
+  if (t.dataset.open === 'family') return open(head('Семья') + '<p class="mute">Здесь — экран «Домохозяйство»: траты на детей, планы, партнёр, родители (как сейчас по кнопке «Подробнее»).</p><button class="btn" style="width:100%" data-close>Закрыть</button>', true);
+  if (t.dataset.open === 'eco') return open(head('Экономика') + '<div class="row"><span>Режим</span><b>Рост · 1-й год</b></div><div class="row"><span>Ставки</span><b>Фонд 1,9% · облигации 1 год 2,8%, 10 лет 3,9%</b></div><div class="row"><span>Налог</span><b>25%, от 3 лет владения — вдвое меньше</b></div><div class="row"><span>Ипотека</span><b>4,6%</b></div><p class="mute">Доходность акций и инфляцию этого года ты узнаешь только в конце года — как в жизни.</p>', true);
+  if (t.dataset.open === 'journal') return open(head('Журнал') + ($('#jr').innerHTML) + '<p class="mute">Весь журнал по годам, с фильтром «только события».</p>', true);
+  if (t.id === 'repeat') { if (inLane) return; const x = Math.round(P.cash * 0.5); P.cash -= x; P.idx += Math.round(x * 0.6); P.dep += x - Math.round(x * 0.6); renderCap(); return toast('Разложено как в прошлом году: 60% в индекс, 40% на вклад'); }
+  if (t.dataset.d) { diff = t.dataset.d; document.querySelectorAll('#diff button').forEach((b) => b.classList.toggle('on', b === t)); return renderCap(); }
+  if (t.dataset.l) { level = +t.dataset.l; return renderBudget(); }
+  if (t.dataset.dec) return decision(t.dataset.dec);
+  if (t.dataset.do) {
+    const k = t.dataset.do, inp = $('#decAmt');
+    if (inp && !(+inp.value)) return toast('Введи сумму');
+    done[k] = true; close(); return toast(DECISIONS[k].t + ' — готово');
+  }
+  if (t.matches('[data-min]')) { $('#decAmt').value = 1000000; $('#decAmt').dispatchEvent(new Event('input')); return; }
+  if (t.dataset.p) {
+    const x = t.dataset.p === 'cushion' ? Math.max(0, P.cash - 6 * 59000) : Math.round(P.cash * +t.dataset.p);
+    $('#amt').value = x; return;
+  }
+  if (t.dataset.sub) { const s = $('#sheet').scrollTop; open(portfolioHtml(t.dataset.sub)); $('#sheet').scrollTop = s; return; }
+  if (t.matches('[data-sub-close]')) return t.closest('.sub-sheet').classList.remove('on');
+  if (t.dataset.confirm) { const k = t.dataset.confirm; return move(k, k === 'term' ? 'открыть' : 'купить', amt()); }
+  if (t.dataset.op) return move(t.dataset.op, t.dataset.a, amt());
+  if (t.id === 'liveBtn') return live();
+  if (t.matches('[data-resume]')) { close(); timer = setTimeout(tick, 400); return; }
+  if (t.matches('[data-next]')) return nextYear();
+  if (t.id === 'foldBtn') return document.body.classList.toggle('show-fold');
+  if (t.id === 'resetBtn') { P = { ...INIT }; done = {}; level = 1; journal = []; nextYear(); renderBudget(); return; }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#modal').classList.contains('on') && !$('#sheet [data-resume], #sheet [data-next]')) close(); });
+
+renderCap(); renderBudget(); renderMonths();
+</script>
+</body>
+</html>
