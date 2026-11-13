@@ -55,6 +55,9 @@
   const F = C.family;
   const FP = F.parents;
   const SAND = FP.sandwich;
+  // Налог и социалка страны: нет блока — нет поведения (в «Обычной» — константы v1)
+  const taxOf = (s) => countryOf(s).tax || null;
+  const socialOf = (s) => countryOf(s).social || null;
 
   // opts: { country, start, difficulty }; неизвестное или недоступное — значение по умолчанию
   function newGame(seed, opts) {
@@ -64,7 +67,7 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 13, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 14, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       // фиксированный доход («Вкладчик»): фонд ликвидности (₽), срочные вклады { id, term, rate, base, value, cost, ends, renew }
@@ -72,6 +75,12 @@
       fund: 0, terms: [], bonds: [], nextLotId: 1,
       // цена покупки вклада и акций (средняя цена); прибыль за год — рынок с прошлого хода (проценты, доходность, рост квартиры, обвал)
       cost: { deposit: 0, stocks: 0, fx: 0, fund: 0 }, gains: { year: 0 },
+      // средний год покупки индекса и валюты (взвешенный по сумме покупок); null — позиции нет. Для льготы за долгое владение
+      held: { stocks: null, fx: null },
+      // налог на доход от вложений: счётчики года { income, short, long } в стране с налогом, иначе null (см. taxYear)
+      tax: null,
+      // пособие по безработице этого года (текущие цены); обнуляется в начале года
+      benefit: 0,
       // курс твёрдой валюты (₽ за 1 $), реальное отклонение (лог), доллары на счёте, курс прошлого хода; null — в стране нет валюты
       fx: null,
       // переводы хода из наличных ({ act, share }) для «Как в прошлом году»; lastPlan — переводы прошлого хода
@@ -94,10 +103,13 @@
         fxBought: 0, fxSold: 0, fxJumps: 0, fxRate0: C.fx.startRate,
         // фиксированный доход (в ценах старта): купоны, результат продаж облигаций до погашения, проценты срочных вкладов,
         // сгоревшие проценты, вложено в срочные вклады и облигации — для урока и balance-sim
-        couponsGot: 0, bondSold: 0, termInterest: 0, termLost: 0, fixedBought: 0 },
+        couponsGot: 0, bondSold: 0, termInterest: 0, termLost: 0, fixedBought: 0,
+        // налоги и социалка (в ценах старта): уплачено всего, с процентов и купонов, с продаж, сберегла льгота; пособия
+        taxPaid: 0, taxIncome: 0, taxSales: 0, taxSaved: 0, benefitGot: 0 },
       twin: 0, history: [], log: [], final: null,
     };
     const K = countryOf(s);
+    if (K.tax) s.tax = { income: 0, short: 0, long: 0 };
     // валюта — только в стране с блоком fx; случайные числа курса — из отдельного потока (fxRand)
     if (K.fx) s.fx = { rate: C.fx.startRate, dev: 0, units: 0, last: null };
     // домохозяйство и статистика детей — только в полной семье; в «Обычной» форма как в v1, кроме детей-объектов
@@ -288,6 +300,11 @@
     return l;
   }
 
+  // Цена ДМС за год (текущие цены): в стране с социалкой — с множителем цены страны, в «Обычной» — как в v1
+  function dmsCost(s) {
+    const soc = socialOf(s);
+    return soc ? C.insuranceCost * soc.medicine.dms * s.priceIndex : C.insuranceCost * s.priceIndex;
+  }
   // Бюджет текущего года (прогноз; тот же расчёт используется в endYear)
   function budget(s) {
     const PI = s.priceIndex;
@@ -300,12 +317,14 @@
     const flows = full ? activeFlows(s) : [];
     const flowsIn = flows.filter((f) => f.dir > 0).reduce((a, f) => a + f.amount * PI, 0);
     const flowsOut = flows.filter((f) => f.dir < 0).reduce((a, f) => a + f.amount * PI, 0);
-    const income = salary + partner + s.extraIncome + flowsIn;
+    const soc = socialOf(s);
+    // пособие по безработице — только в стране с социалкой; в «Обычной» выражение дохода прежнее
+    const income = soc ? salary + partner + s.extraIncome + flowsIn + s.benefit : salary + partner + s.extraIncome + flowsIn;
     const living = C.baseLiving * ls.mult * (s.partner ? C.partnerLivingMult : 1) * PI;
     const kids = full ? (s.kids.reduce((a, k) => a + kidCost(s, k), 0) + cr.nanny) * PI : activeKids(s) * C.kidCost * PI;
     const housing = s.home ? s.home.value * C.homeMaintenance : C.rent * ls.housing * s.rentMult * PI;
     const car = s.car ? C.carUpkeep * PI : 0;
-    const insurance = s.insurance ? C.insuranceCost * PI : 0;
+    const insurance = s.insurance ? dmsCost(s) : 0;
     const loanPay = (l) => Math.min(l.payment, l.balance * (1 + l.rate));
     const loans = s.loans.reduce((a, l) => a + loanPay(l), 0);
     // платёж по ипотеке — часть loans, только для расшифровки (ни во что не складывается)
@@ -319,6 +338,7 @@
     if (full) expenses += life + borrower + parents;
     const r = { salary, partner, extra: s.extraIncome, income, living, kids, housing, car, insurance, loans, mortgage, expenses };
     if (full) Object.assign(r, { flowsIn, flowsOut, nanny: cr.nanny * PI, life, borrower, parents });
+    if (soc) r.benefit = s.benefit;
     Object.keys(r).forEach((k) => (r[k] = round(r[k])));
     r.balance = r.income - r.expenses - r.loans;
     if (full) {
@@ -329,7 +349,22 @@
     }
     return r;
   }
-  const pensionOf = (s, salary) => Math.min(C.pensionRate * salary, C.pensionCap * s.priceIndex);
+  // Госпенсия за взрослого: ставка и потолок страны (в «Обычной» — CONFIG, как в v1)
+  function pensionOf(s, salary) {
+    const soc = socialOf(s);
+    if (!soc) return Math.min(C.pensionRate * salary, C.pensionCap * s.priceIndex);
+    return Math.min(soc.pension.rate * salary, soc.pension.cap * s.priceIndex);
+  }
+  // Пособие по безработице при выборе варианта «Сокращения»: доля страны × зарплата до сокращения × (1 − занятость после
+  // выбора), не больше потолка; без социалки — 0. Состояние не меняет.
+  function benefitOf(s, emp) {
+    const soc = socialOf(s);
+    if (!soc) return 0;
+    const U = soc.unemployment;
+    return round(Math.min(U.replace * s.salary * (1 - Math.min(s.employed, emp)), U.cap * s.priceIndex));
+  }
+  // Бесплатное лечение тяжёлой болезни: занятость и шансы страны (без социалки — CONFIG)
+  const freeTreat = (s) => { const soc = socialOf(s); return soc ? soc.medicine.free : H.treat.free; };
   const pension = (s) => pensionOf(s, s.salary) + (s.partner ? pensionOf(s, s.partner.salary) : 0);
   const monthSpend = (s) => { const b = budget(s); return (b.expenses + b.loans) / 12; };
 
@@ -338,30 +373,98 @@
   // Пополнение / покупка: стоимость и цена покупки растут на x.
   function putTo(s, k, x) {
     if (k === 'fx') return fxBuy(s, x);
+    if (k === 'stocks') holdBuy(s, 'stocks', x);
     s[k] += x; s.cost[k] += x;
   }
   // Снятие / продажа: цена покупки уменьшается на ту же долю, что и стоимость (средняя цена).
+  // Продажа акций — реализованная прибыль (выручка − цена покупки проданной доли) в налог года.
   function takeFrom(s, k, x) {
     if (k === 'fx') return fxSell(s, x);
-    const v = s[k];
+    const v = s[k], c0 = s.cost[k];
     s.cost[k] = v > 0 ? s.cost[k] * (1 - x / v) : 0;
     s[k] -= x;
     if (s[k] < 1) s.cost[k] = 0;   // остаток от округления — позиции нет
+    if (k === 'stocks') {
+      realize(s, x - (c0 - s.cost.stocks), s.held.stocks);
+      if (s.cost.stocks === 0) s.held.stocks = null;
+    }
+  }
+  // Средний год покупки (индекс, валюта): среднее прежнего года и текущего, взвешенное по цене покупки до покупки и сумме x
+  function holdBuy(s, k, x) {
+    if (!(x > 0)) return;
+    const c = s.cost[k], h = s.held[k];
+    s.held[k] = c > 0 && h != null ? (h * c + s.year * x) / (c + x) : s.year;
+  }
+  // ---------- Налог на доход от вложений ----------
+  // Владение «долгое», если от года покупки y до текущего прошло не меньше порога льготы страны
+  const isLong = (s, y) => y != null && s.year - y >= taxOf(s).longYears;
+  // Реализованная прибыль (со знаком) в счётчики года: долгое или короткое владение. Без налога в стране — ничего.
+  // Изъятие при банкротстве сюда не попадает (api.seize).
+  function realize(s, gain, y) {
+    const T = s.tax;
+    if (!T || !gain) return;
+    if (isLong(s, y)) T.long += gain; else T.short += gain;
+  }
+  // Налог по счётчикам года { income, short, long } — единственная формула (итог года, сообщения сделок, окно сделки).
+  // Убытки продаж уменьшают только прибыль продаж; льгота — доля longCut от долгих; saved — сколько сберегла льгота (≥ 0).
+  function taxCalc(K, T) {
+    const base = T.short + (1 - K.longCut) * T.long;
+    const income = K.rate * Math.max(0, T.income);
+    const sales = K.rate * Math.max(0, base);
+    const saved = Math.max(0, K.rate * Math.max(0, T.short + T.long) - sales);
+    return { income, sales, saved };
+  }
+  // Налог с продаж года после продажи с прибылью gain (год покупки y) минус до неё; состояние не меняется
+  function saleTax(s, gain, y) {
+    const T = s.tax;
+    if (!T) return 0;
+    const K = taxOf(s);
+    const T1 = { income: 0, short: T.short, long: T.long };
+    if (isLong(s, y)) T1.long += gain; else T1.short += gain;
+    return round(taxCalc(K, T1).sales - taxCalc(K, T).sales);
+  }
+  // Сообщение о налоге продажи (уровень «Вкладчик» и страна с налогом): снимок счётчиков до сделки и строка после
+  function taxMark(s) {
+    if (!s.tax || levelOf(s) < 2) return null;
+    return { sales: taxCalc(taxOf(s), s.tax).sales, sum: s.tax.short + s.tax.long, long: s.tax.long };
+  }
+  function taxNote(s, mk) {
+    if (!mk) return '';
+    const after = taxCalc(taxOf(s), s.tax);
+    const dt = round(after.sales - mk.sales), gain = s.tax.short + s.tax.long - mk.sum, long = s.tax.long - mk.long;
+    return ' ' + D.TAX_TEXT.sale(dt, gain, long !== 0 && Math.abs(long - gain) < 1, taxOf(s));
+  }
+  // Шаг 6 года: налог по счётчикам, статистика (в ценах старта), обнуление счётчиков и списание по правилу нехватки.
+  // Счётчики обнуляются до списания: продажа валюты при нехватке во время налога уходит в налог следующего года.
+  function taxYear(s) {
+    const T = s.tax;
+    if (!T) return null;
+    const K = taxOf(s), q = taxCalc(K, T), st = s.stats, PI = s.priceIndex;
+    const income = round(q.income), sales = round(q.sales), saved = round(q.saved), total = income + sales;
+    s.tax = { income: 0, short: 0, long: 0 };
+    st.taxPaid += total / PI; st.taxIncome += income / PI; st.taxSales += sales / PI; st.taxSaved += saved / PI;
+    if (total >= 1) pay(s, total);
+    return { total, income, sales, saved, rate: K.rate };
   }
   // Валютный счёт (наличные двигает вызывающий код): покупка на rub рублей по курсу покупки; цена покупки — в рублях
   function fxBuy(s, rub) {
+    holdBuy(s, 'fx', rub);
     s.fx.units += rub / fxAsk(s);
     s.cost.fx += rub;
     s.stats.fxBought += rub / s.priceIndex;
   }
-  // Продажа на rub рублей (не больше стоимости счёта) по курсу продажи; цена покупки — на ту же долю долларов
+  // Продажа на rub рублей (не больше стоимости счёта) по курсу продажи; цена покупки — на ту же долю долларов.
+  // Прибыль в рублях (выручка − цена покупки проданной доли) — в налог года.
   function fxSell(s, rub) {
     const u = Math.min(s.fx.units, rub / fxBid(s));
     const share = s.fx.units > 0 ? u / s.fx.units : 0;
+    const c0 = s.cost.fx;
     s.cost.fx *= 1 - share;
     s.fx.units -= u;
     if (fxValue(s) < 1) { s.fx.units = 0; s.cost.fx = 0; }   // остаток от округления — позиции нет
     s.stats.fxSold += rub / s.priceIndex;
+    realize(s, rub - (c0 - s.cost.fx), s.held.fx);
+    if (s.cost.fx === 0) s.held.fx = null;
   }
   // Нехватка из валютного счёта: продать валюты не больше чем на rest рублей (по курсу продажи), запись в журнал.
   // Возвращает, сколько рублей получено. Без валюты в стране — 0.
@@ -401,6 +504,8 @@
     b.value = round(bondPrice(b.face, b.coupon, n, bondYield(s, key, n)));
     return b.value - v0;
   }
+  // Год покупки выпуска (для льготы за долгое владение): не хранится, выводится из срока
+  const bondYear = (b) => b.ends - b.term + 1;
   const termOk = (t) => has(X.termPremium, t);
   const bondTermOk = (t) => X.bondTerms.includes(t);
   // Открыть срочный вклад или купить выпуск на a рублей (наличные двигает вызывающий код)
@@ -439,6 +544,7 @@
       const b = s.bonds[s.bonds.length - 1];
       const y = Math.min(b.value, x - got), k = b.value > 0 ? y / b.value : 1;
       res += y - b.cost * k;
+      realize(s, y - b.cost * k, bondYear(b));
       b.face -= b.face * k; b.cost -= b.cost * k; b.value -= y;
       got += y;
       if (b.value < 1) s.bonds.pop();
@@ -745,7 +851,7 @@
   // Доли исходов лечения: [выздоровление, инвалидность, смерть]. У партнёра смертность страны умножает долю смерти
   // (не больше deathCap), добавка берётся из инвалидности; у игрока смерти нет — её доля уходит в выздоровление.
   function treatOdds(s, mode, who) {
-    const [r0, d0, x0] = (mode === 'free' ? H.treat.free : H.treat.paid).odds;
+    const [r0, d0, x0] = (mode === 'free' ? freeTreat(s) : H.treat.paid).odds;
     if (who === 'self') return [r0 + x0, d0, 0];
     const x = Math.min(x0 * healthOf(s).mortality, H.deathCap);
     const d = Math.max(0, d0 - (x - x0));
@@ -757,7 +863,7 @@
     const PI = s.priceIndex, hl = s.health;
     const self = p.who === 'self';
     const adult = self ? s : s.partner;
-    const t = mode === 'free' ? H.treat.free : H.treat.paid;
+    const t = mode === 'free' ? freeTreat(s) : H.treat.paid;
     const pay = mode === 'paid' ? p.cost : mode === 'dms' ? round(p.cost * (1 - C.insuranceCover)) : 0;
     if (pay > 0) payHeavy(s, pay);
     const salary0 = adult.salary, emp0 = adult.employed;
@@ -887,12 +993,12 @@
         putTo(s, k, x);
       },
       // списание не больше стоимости позиции: цена покупки не уходит в минус.
-      // terms / bonds: сумма не меньше стоимости — изъять все лоты; меньше — по правилу частичного снятия (с самого нового)
+      // terms / bonds: по правилу снятия с самого нового лота (сумма не меньше стоимости — все лоты); изъятие без налога — seize
       take: (k, x) => {
         if (lotKey(k)) {
           if (!(x > 0) || !s[k].length) return;
-          if (x >= lotsValue(s[k])) { s[k] = []; return; }
-          if (k === 'terms') takeTerms(s, x); else takeBonds(s, x);
+          // всё и частично — по правилу снятия (с самого нового): прибыль облигаций — в налог и stats.bondSold, проценты вкладов сгорают
+          if (k === 'terms') takeTerms(s, Math.min(x, lotsValue(s.terms))); else takeBonds(s, Math.min(x, lotsValue(s.bonds)));
           return;
         }
         if (k === 'fx' && !s.fx) return;
@@ -901,8 +1007,30 @@
         if (k === 'fx' && !(Math.min(x, v) > 0)) return;
         takeFrom(s, k, Math.min(x, v));
       },
+      // take — продажа: прибыль акций, валюты и облигаций входит в налог года. Изъятие без налога (банкротство) — только seize.
+      // Новый код событий выбирает явно: продажа (take) или изъятие (seize).
+      // seize — позиция и цена покупки обнуляются без налога (средний год покупки — тоже)
+      seize: (k) => {
+        if (lotKey(k)) { s[k] = []; return; }
+        if (k === 'fx') {
+          if (!s.fx) return;
+          s.stats.fxSold += fxValue(s) / s.priceIndex;
+          s.fx.units = 0; s.cost.fx = 0; s.held.fx = null;
+          return;
+        }
+        if (!posKey(s, k)) throw new Error('seize: ' + k);
+        s[k] = 0; s.cost[k] = 0;
+        if (k === 'stocks') s.held.stocks = null;
+      },
       // стоимость позиции в рублях (валютный счёт — по курсу продажи, без валюты — 0; terms / bonds — сумма стоимостей лотов)
       value: (k) => posValue(s, k),
+      // социалка страны: есть ли она; пособие при выборе варианта «Сокращения» (emp — занятость после выбора): quote — без
+      // изменения состояния, benefit — назначить на этот год (вызывать до изменения зарплаты); без социалки — 0
+      social: () => !!socialOf(s),
+      benefitQuote: (emp) => benefitOf(s, emp),
+      benefit: (emp) => { const x = benefitOf(s, emp); s.benefit += x; return x; },
+      // занятость того, кто болеет, при бесплатном лечении в стране
+      freeEmp: () => freeTreat(s).emp,
       happy: (d) => { s.happiness = clamp(s.happiness + d, 0, 100); },
       loan: (name, amount, rate, years, kind) => addLoan(s, name, amount, rate, years, kind || 'consumer'),
       buyHome: (down, rate) => buyHome(s, down, rate),
@@ -1273,6 +1401,7 @@
     s.lastPlan = s.plan.moves;
     s.plan = { moves: [], repeated: false };
     s.extraIncome = 0;
+    s.benefit = 0;
     genMacro(s);
     fixedNewYear(s);
     rollEvents(s);
@@ -1447,9 +1576,10 @@
     sellStocks(s, a) {
       a = Math.min(round(a), s.stocks);
       if (!(a > 0)) return fail('Акций нет');
+      const mk = taxMark(s);
       takeFrom(s, 'stocks', a); s.cash += a;
       if (s.macro.crisis) s.stats.panicSold++;
-      return ok(`Продано акций: ${money(a)}`);
+      return ok(`Продано акций: ${money(a)}` + taxNote(s, mk));
     },
     // валютный счёт (уровень «Вкладчик», только в стране с валютой): сумма в рублях, по курсу банка со спредом
     buyFx(s, a) {
@@ -1465,9 +1595,9 @@
       if (!s.fx) return fail(D.CURRENCY_TEXT.noCountry);
       a = Math.min(round(a), fxValue(s));
       if (!(a > 0)) return fail(D.CURRENCY_TEXT.empty);
-      const u0 = s.fx.units;
+      const u0 = s.fx.units, mk = taxMark(s);
       fxSell(s, a); s.cash += a;
-      return ok(D.CURRENCY_TEXT.sold(a, u0 - s.fx.units));
+      return ok(D.CURRENCY_TEXT.sold(a, u0 - s.fx.units) + taxNote(s, mk));
     },
     // фонд ликвидности (уровень «Вкладчик»): положить и забрать без потерь
     buyFund(s, a) {
@@ -1521,11 +1651,12 @@
     sellBond(s, id) {
       const b = s.bonds.find((x) => x.id === +id);
       if (!b) return fail(D.FIXED_TEXT.noBond);
-      const gain = b.value - b.cost;
+      const gain = b.value - b.cost, mk = taxMark(s);
       s.cash += b.value;
       s.stats.bondSold += gain / s.priceIndex;
+      realize(s, gain, bondYear(b));
       s.bonds = s.bonds.filter((x) => x !== b);
-      return ok(D.FIXED_TEXT.sold(b.value, gain));
+      return ok(D.FIXED_TEXT.sold(b.value, gain) + taxNote(s, mk));
     },
     payCard(s, a) {
       a = Math.min(round(a), s.cash, s.card);
@@ -1722,7 +1853,7 @@
     const nw0 = netWorth(s) / s.priceIndex;
     const rep = { age: s.age, year: s.year, budget: b, macro: Object.assign({}, m), notes: [] };
 
-    // кредиты
+    // шаг 1 — бюджет выше; шаг 2: кредиты
     let loanInterest = 0;
     s.loans.forEach((l) => {
       // кредит, оформленный на ленте в месяц l.month, — проценты за оставшиеся месяцы, платёж прежний
@@ -1737,7 +1868,7 @@
       return true;
     });
 
-    // кредитка
+    // шаг 3: кредитка
     const cardRate = m.keyRate + C.cardSpread;
     // долг, взятый на ленте в этом году, — за оставшиеся месяцы (laneDebt.part — его «взвешенная» часть)
     const LD = s.laneDebt;
@@ -1753,7 +1884,7 @@
     if (s.stats.startCard && s.stats.startCardFreeAge == null) s.stats.startCardInterest += cardInt / s.priceIndex;
     s.card += cardInt;
 
-    // доходы и расходы
+    // шаг 4: доходы и расходы
     s.cash += b.income - b.expenses - b.loans;
     rep.shortfall = 0;
     if (s.cash < 0) {
@@ -1767,9 +1898,10 @@
         : `Расходы превысили доходы на ${money(short)} — пришлось взять ${dep0 - s.deposit >= round(short) ? 'со вклада' : 'из сбережений'}.`);
     }
 
-    // инвестиции
+    // шаг 5: инвестиции
     const depInt = round(s.deposit * m.depositRate);
     s.deposit += depInt;
+    if (s.tax) s.tax.income += depInt;
     const stockGain = round(s.stocks * m.stockReturn);
     s.stocks += stockGain;
     let homeGain = 0;
@@ -1790,13 +1922,18 @@
     s.stats.realDeposit *= (1 + m.depositRate) / (1 + m.inflation);
     s.stats.realStock *= (1 + m.stockShock) * (1 + m.stockReturn) / (1 + m.inflation);
 
-    // двойник: откладывает 15% дохода в индекс
+    // шаг 6: налог на доход от вложений (только в стране с налогом; без случайных чисел, в прибыль портфеля не входит)
+    if (s.tax) rep.tax = taxYear(s);
+    // пособие года — в статистику (бюджет года его уже учёл)
+    if (b.benefit) s.stats.benefitGot += b.benefit / PI0;
+
+    // шаг 7: двойник — откладывает 15% дохода в индекс
     s.twin = s.twin * (1 + m.stockShock) * (1 + m.stockReturn) + C.twinRate * b.income;
 
-    // цены
+    // шаг 8: цены
     s.priceIndex *= 1 + m.inflation;
 
-    // зарплата
+    // шаг 9: зарплата
     const career = s.age < 30 ? 0.05 : s.age < 40 ? 0.03 : s.age < 50 ? 0.015 : 0;
     // в полной семье карьерную часть режет декрет (cr.*.career); в «Обычной» формула v1
     let growth = full ? m.inflation * m.wageIndex + career * m.careerMult * cr.self.career + randn(s) * 0.02 - m.wageShock
@@ -1825,7 +1962,7 @@
     s.stats.happinessSum += s.happiness;
     rep.happiness = s.happiness; rep.happinessChange = s.happiness - h0;
 
-    // семья: шансы детей, статистика расходов и декрета, исходы в 22 года (только в полной семье)
+    // шаг 10: семья — шансы детей, статистика расходов и декрета, исходы в 22 года (только в полной семье)
     if (full) familyYear(s, b, m, PI0, lost, rep, lostParents);
 
     // итоги
@@ -1834,7 +1971,7 @@
     rep.netWorth = netWorth(s);
     log(s, `Итог года: капитал ${money(rep.netWorth)} (${rep.netWorthChange >= 0 ? '+' : ''}${money(rep.netWorthChange)} в ценах старта).`, rep.netWorthChange >= 0 ? 'good' : 'bad');
 
-    // следующий год
+    // шаги 11–12: следующий год
     s.employed = 1;
     if (s.partner) s.partner.employed = 1;
     if (s.cooldowns.course > 0) s.cooldowns.course--;
@@ -1871,12 +2008,17 @@
   // Всё — в прибыль за год и в отчёт; проценты и купоны — в stats.interestEarned (в ценах старта).
   function fixedYear(s, m, rep) {
     const T = D.FIXED_TEXT, PI = s.priceIndex, st = s.stats;
+    // налог (в стране с налогом): проценты фонда и купоны — каждый год, проценты срочного вклада — вся прибавка срока
+    // в год его конца (и при продлении, и при возврате); погашение — прибыль номинал − цена покупки
+    const tx = s.tax;
     const fundInt = round(s.fund * m.fundRate);
     s.fund += fundInt;
+    if (tx) tx.income += fundInt;
     let termInt = 0;
     s.terms = s.terms.filter((l) => {
       const int = round(l.value * l.rate);
       l.value += int; termInt += int;
+      if (tx && s.year >= l.ends) tx.income += l.value - l.base;
       if (s.year < l.ends || l.renew) return true;
       s.cash += l.value;
       log(s, T.returnLog(l.value), 'info');
@@ -1886,8 +2028,10 @@
     s.bonds = s.bonds.filter((b) => {
       const c = round(b.face * b.coupon);
       s.cash += c; coupons += c;
+      if (tx) tx.income += c;
       if (s.year >= b.ends) {
         const face = round(b.face);
+        realize(s, face - b.cost, bondYear(b));
         s.cash += face; bondGain += face - b.value;
         log(s, T.maturedLog(face, c), 'good');
         return false;
@@ -1902,7 +2046,7 @@
     rep.fundInt = fundInt; rep.termInt = termInt; rep.coupons = coupons; rep.bondGain = bondGain;
   }
 
-  // Шаг 9 года в полной семье. b — бюджет года, PI0 — индекс цен, по которому он посчитан.
+  // Шаг 10 года в полной семье. b — бюджет года, PI0 — индекс цен, по которому он посчитан.
   function familyYear(s, b, m, PI0, lost, rep, lostParents) {
     const h = s.household, st = s.stats, P = s.partner;
     // заработано в браке (для брачного договора), в ценах старта
@@ -2055,6 +2199,14 @@
     const fixed = { coupons: st0.couponsGot, bondSold: st0.bondSold, termInterest: st0.termInterest, termLost: st0.termLost, bought: st0.fixedBought,
       lesson: st0.fixedBought > 0 };
     if (fixed.lesson) lessons.push(D.FIXED_TEXT.lesson(fixed));
+    // урок о налогах и социалке — в стране с режимами (после урока об облигациях, перед уплаченными процентами)
+    let taxes = null;
+    if (!K.classic) {
+      const soc = socialOf(s);
+      taxes = { paid: st0.taxPaid, saved: st0.taxSaved, income: st0.taxIncome, sales: st0.taxSales, benefit: st0.benefitGot,
+        pension: pens, share: pens / need, pensionRate: soc ? soc.pension.rate : C.pensionRate };
+      lessons.push(D.TAX_TEXT.lesson(taxes));
+    }
     if (s.stats.interestPaid > 0) lessons.push(`Банкам уплачено процентов на ${money(s.stats.interestPaid)}, а получено с вкладов ${money(s.stats.interestEarned)} и с акций ${money(s.stats.investGain)} (в ценах старта).`);
     if (s.stats.cardYears > 0) {
       // в «Обычной» — текст v1; в стране с режимами — средняя фактическая ставка за годы с долгом
@@ -2078,6 +2230,7 @@
       ...(parents ? { parents } : {}),
       ...(s.fx ? { fx: { rate: s.fx.rate, rateX: s.fx.rate / s.stats.fxRate0, jumps: s.stats.fxJumps, value: fxValue(s), lesson: !!fx } } : {}),
       fixed,
+      ...(taxes ? { taxes } : {}),
       score: round(Math.max(0, nwReal) / 10000 + avgHappy * 10),
     };
   }
@@ -2347,6 +2500,10 @@
     if (!(amount > 0)) preview = W.noAmount;
     else if (isTerm) preview = W.termPreview(amount, term, round(amount * Math.pow(1 + rate, term)), renew);
     else preview = W.bondPreview(amount, term, round(amount * rate));
+    // налог в момент сделки («Вкладчик», страна с налогом): оговорка в итоге, налог на кнопке продажи выпуска
+    const K = taxOf(s), TT = D.TAX_TEXT;
+    if (K && amount > 0) preview += TT.dealNote(kind, K.rate);
+    const sellTax = (b) => saleTax(s, b.value - b.cost, bondYear(b));
     const endAge = (l) => s.age + (l.ends - s.year);
     const lots = isTerm
       ? s.terms.map((l) => ({ id: l.id, text: W.termLot(l.value, l.rate, endAge(l)), note: l.ends < s.year ? W.ended : '',
@@ -2354,7 +2511,8 @@
         actions: open ? [{ act: 'closeTerm', id: l.id, label: W.close(l.value - l.base) }, { act: 'termRenew', id: l.id, label: W.renew(l.renew), on: l.renew }] : [] }))
       : s.bonds.map((b) => ({ id: b.id, text: W.bondLot(b.face, b.coupon, endAge(b)), note: W.bondValue(b.value, b.value - b.cost),
         face: b.face, coupon: b.coupon, ends: b.ends, endAge: endAge(b), value: b.value, gain: b.value - b.cost,
-        actions: open ? [{ act: 'sellBond', id: b.id, label: W.sell(b.value) }] : [] }));
+        tax: K ? sellTax(b) : null,
+        actions: open ? [{ act: 'sellBond', id: b.id, label: W.sell(b.value) + (K ? TT.sell(sellTax(b)) : '') }] : [] }));
     return {
       kind, title: W[kind].title, icon: W[kind].icon, intro: W[kind].intro, termH: W.termH, lotsH: W[kind].lotsH, noLots: W[kind].noLots,
       confirm: W[kind].confirm, done: W.done, liveText: live ? W.live : null,
@@ -2368,8 +2526,10 @@
   // Ставки фонда и облигаций для панели «Экономика»: null ниже «Вкладчика»
   function ratesView(s) {
     if (levelOf(s) < 2 || !s.macro || !s.macro.bondYields) return null;
-    const m = s.macro, FT = D.FIXED_TEXT;
-    return { fund: m.fundRate, bond1: m.bondYields[1], bond10: m.bondYields[10], label: FT.ratesH, text: FT.rates(m.fundRate, m.bondYields[1], m.bondYields[10]) };
+    const m = s.macro, FT = D.FIXED_TEXT, K = taxOf(s);
+    return { fund: m.fundRate, bond1: m.bondYields[1], bond10: m.bondYields[10], label: FT.ratesH, text: FT.rates(m.fundRate, m.bondYields[1], m.bondYields[10]),
+      // налог на доход от вложений и льгота страны — только в стране с налогом
+      tax: K ? { rate: K.rate, longYears: K.longYears, longCut: K.longCut, label: D.TAX_TEXT.ratesH, text: D.TAX_TEXT.rates(K) } : null };
   }
   // «До подушки»: подушка — полгода расходов и платежей; есть — вклад и фонд ликвидности вместе; gap — сколько добавить из наличных;
   // where — куда класть (фонд — с «Вкладчика» или если он уже есть)
@@ -2395,6 +2555,8 @@
     parentChances, parentAge: (s) => (s.parents ? parentAge(s) : null),
     // валюта: поток случайных чисел курса (s и номер броска; s.rng не трогается), итоги партии по текущему состоянию
     fxRandn, computeFinal,
+    // налоги и социалка (чтение, проверки в Node): налог продажи с прибылью gain и годом покупки y, госпенсия за зарплату
+    saleTax, pensionOf, dmsCost,
     CONFIG: C,
   };
   root.Engine = Engine;

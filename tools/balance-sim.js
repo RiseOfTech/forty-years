@@ -151,7 +151,34 @@ function validateCountries() {
     // долгосрочная ставка облигаций — у каждой страны, включая «Обычную»
     const L = K.bonds && K.bonds.longRate;
     if (!(L >= 0 && L <= 1)) errs.push(`${cid}, bonds.longRate: ${L} вне 0–1`);
-    if (K.classic) continue;
+    // налог и социалка: у «Обычной» блоков нет (экономика v1)
+    if (K.classic) {
+      if (K.tax) errs.push(`${cid}, tax: у «Обычной» блока налога быть не должно`);
+      if (K.social) errs.push(`${cid}, social: у «Обычной» блока социалки быть не должно`);
+      continue;
+    }
+    const in01 = (x) => Number.isFinite(x) && x >= 0 && x <= 1;
+    const T = K.tax;
+    if (!T) errs.push(`${cid}, tax: нет блока налога`);
+    else {
+      if (!in01(T.rate)) errs.push(`${cid}, tax.rate: ${T.rate} вне 0–1`);
+      if (!(Number.isInteger(T.longYears) && T.longYears > 0)) errs.push(`${cid}, tax.longYears: ${T.longYears} — нужно целое число лет > 0`);
+      if (!in01(T.longCut)) errs.push(`${cid}, tax.longCut: ${T.longCut} вне 0–1`);
+    }
+    const S = K.social;
+    if (!S) errs.push(`${cid}, social: нет блока социалки`);
+    else {
+      const P = S.pension || {}, U = S.unemployment || {}, M = S.medicine || {}, fr = M.free || {};
+      if (!in01(P.rate)) errs.push(`${cid}, social.pension.rate: ${P.rate} вне 0–1`);
+      if (!(P.cap > 0)) errs.push(`${cid}, social.pension.cap: ${P.cap} ≤ 0`);
+      if (!in01(U.replace)) errs.push(`${cid}, social.unemployment.replace: ${U.replace} вне 0–1`);
+      if (!(U.cap > 0)) errs.push(`${cid}, social.unemployment.cap: ${U.cap} ≤ 0`);
+      const o = fr.odds;
+      if (!Array.isArray(o) || o.length !== 3 || o.some((x) => !(Number.isFinite(x) && x >= 0)) || Math.abs(o.reduce((a, x) => a + x, 0) - 1) > EPS)
+        errs.push(`${cid}, social.medicine (медицина): шансы бесплатного лечения ${JSON.stringify(o)} — нужны три числа ≥ 0 с суммой 1`);
+      if (!in01(fr.emp)) errs.push(`${cid}, social.medicine (медицина): занятость бесплатного лечения ${fr.emp} вне 0–1`);
+      if (!(M.dms > 0)) errs.push(`${cid}, social.medicine (медицина): множитель ДМС ${M.dms} ≤ 0`);
+    }
     const own = new Set(K.regimes || []);
     const known = (rid, where) => {
       if (!D.REGIMES[rid]) errs.push(`${cid}, ${where}: режима «${rid}» нет в данных`);
@@ -250,6 +277,21 @@ function integrity(s) {
     if (!num(b.ends) || b.ends < s.year) return `${w}: погашение ${b.ends} в прошлом (год ${s.year})`;
   }
   if (s.difficulty === 'novice' && (s.fund !== 0 || s.terms.length || s.bonds.length)) return 'фонд или лоты на «Новичке»';
+  // налоги и социалка: в стране без налога счётчиков нет; в стране с налогом счётчики года конечны (доход ≥ 0),
+  // статистика налогов и пособий конечна и ≥ 0; средний год покупки — только при позиции и в пределах 1…текущий год
+  const K = D.COUNTRIES[s.country];
+  if (!K.tax && s.tax !== null) return 'налог в стране без налога: ' + JSON.stringify(s.tax);
+  if (K.tax) {
+    const T = s.tax;
+    if (!T || !num(T.income) || T.income < 0 || !num(T.short) || !num(T.long)) return 'счётчики налога: ' + JSON.stringify(T);
+  }
+  for (const k of ['taxPaid', 'taxIncome', 'taxSales', 'taxSaved', 'benefitGot']) if (!num(s.stats[k]) || s.stats[k] < 0) return `stats.${k}=${s.stats[k]}`;
+  if (!num(s.benefit) || s.benefit < 0) return 'benefit=' + s.benefit;
+  for (const k of ['stocks', 'fx']) {
+    const h = s.held[k], has = s.cost[k] > 0;
+    if (has !== (h != null)) return `held.${k}=${h} при цене покупки ${s.cost[k]}`;
+    if (h != null && (!num(h) || h < 1 || h > s.year)) return `held.${k}=${h} при годе ${s.year}`;
+  }
   // после endYear долг ленты обнулён, у кредитов нет месяца ленты
   const ld = laneDebtCheck(s);
   if (ld) return ld;
@@ -514,11 +556,24 @@ const FIXED_BOTS = {
     year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); topUpFund(s); if (s.cash > 0) E.act(s, 'buyBond', s.cash, 5); },
   },
 };
-const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS, FX_BOTS, FIXED_BOTS);
+// Налоговый бот: «Новичок», семья и карьера как у базовых, во всех странах. Как investor, но в начале распоряжения деньгами
+// продаёт весь индекс и сразу покупает его снова на ту же сумму: фиксирует прибыль (налог с продаж) и сбрасывает срок владения.
+// В стране без налога он совпадает с investor до цифры (перекладывание не меняет ни денег, ни RNG).
+const TAX_BOTS = {
+  churn: {
+    desc: 'как investor, но каждый ход продаёт весь индекс и покупает снова',
+    year: (s) => {
+      if (s.stocks > 0) { const a = s.stocks; E.act(s, 'sellStocks', a); E.act(s, 'buyStocks', a); }
+      investorYear(s);
+    },
+  },
+};
+const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS, FX_BOTS, FIXED_BOTS, TAX_BOTS);
 const familyFull = (country) => D.COUNTRIES[country].family === 'full';
 const hasFx = (country) => !!D.COUNTRIES[country].fx;
+const hasTax = (country) => !!D.COUNTRIES[country].tax;
 const botsFor = (country) => [...Object.keys(BASE_BOTS), ...(familyFull(country) ? Object.keys(FAMILY_BOTS) : []),
-  ...(hasFx(country) ? Object.keys(FX_BOTS) : []), ...Object.keys(FIXED_BOTS)];
+  ...(hasFx(country) ? Object.keys(FX_BOTS) : []), ...Object.keys(FIXED_BOTS), ...Object.keys(TAX_BOTS)];
 
 // Нагрузка планирования (вне критериев). Решение — действие бота, изменившее состояние: успешный вызов E.act, кроме
 // повторного выбора уже выбранного уровня, и поиск работы без успеха (он тоже тратит попытку). Счётчик оборачивает E.act
@@ -691,7 +746,16 @@ function runCountry(country, start, runs, seed) {
     if (FX_BOTS[name]) fxGames.push(...games.map((g) => Object.assign(g, { bot: name })));
     if (FIXED_BOTS[name]) fixedGames.push(...games.map((g) => Object.assign(g, { bot: name })));
     if (games[0].ctx.fx) rows[name].fxShare = med(games.map((g) => g.ctx.fx.share));
+    // налоги и социалка (страны с режимами): медианы уплаченного налога и сбережённого льготой, пособия, доля госпенсии в покрытии
+    if (f[0].taxes) rows[name].tax = { paid: med(f.map((x) => x.taxes.paid)), saved: med(f.map((x) => x.taxes.saved)),
+      benefit: f.reduce((a, x) => a + x.taxes.benefit, 0) / runs, share: med(f.map((x) => x.taxes.share)) };
   }
+  // налоги и социалка по «Выпускнику» в стране с налогом: базовые боты вместе — средние пособия и медиана доли госпенсии
+  const taxStats = start === 'graduate' && hasTax(country) ? {
+    benefit: all.reduce((a, g) => a + g.final.taxes.benefit, 0) / all.length,
+    share: med(all.map((g) => g.final.taxes.share)),
+    paid: med(all.map((g) => g.final.taxes.paid)), saved: med(all.map((g) => g.final.taxes.saved)),
+  } : null;
   // нагрузка планирования валютных ботов — отдельно (вне критериев)
   const fxYears = fxGames.reduce((a, g) => a + g.ctx.years, 0);
   const FL = (k) => fxGames.reduce((a, g) => a + g.ctx.load[k], 0) / fxYears;
@@ -725,7 +789,7 @@ function runCountry(country, start, runs, seed) {
   const L = (k) => all.reduce((a, g) => a + g.ctx.load[k], 0) / years;
   const load = { news: L('news'), dec: L('dec'), toast: L('toast'), dec3: L('dec3'), now2: L('now2'), plan: L('plan'), planRep: L('planRep'), plan3: L('plan3') };
   const family = familyFull(country);
-  return { rows, best, runs, events, load, fxLoad, fxStats, fixedLoad, fixedStats, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
+  return { rows, best, runs, events, load, fxLoad, fxStats, fixedLoad, fixedStats, taxStats, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
     parents: family ? parentStats(all) : null,
     regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
 }
@@ -845,6 +909,14 @@ function printCountry(id, start, r) {
         Object.entries(X.bots).map(([b, v]) => `${b} ${fmtM(v.income).replace(' млн', '')} / ${fmtM(v.sold).replace(' млн', '')} / ${fmtM(v.lost).replace(' млн', '')}`).join(', ') +
         `; доходность облигаций (медиана по годам): 1 год ${p(X.y1)}, 10 лет ${p(X.y10)}`);
     }
+    if (r.taxStats) {
+      const T = r.taxStats, m = (v) => fmtM(v).replace(' млн', '');
+      const who = [...Object.keys(BASE_BOTS), 'churn', 'fxAll', 'bondLadder'].filter((b) => r.rows[b] && r.rows[b].tax);
+      console.log('налоги (медианы за партию, млн в ценах старта; уплачено / сберегла льгота): ' +
+        who.map((b) => `${b} ${m(r.rows[b].tax.paid)} / ${m(r.rows[b].tax.saved)}`).join(', '));
+      console.log(`социалка (базовые боты): пособий за партию в среднем ${fmtM(T.benefit)}, доля госпенсии в покрытии (медиана) ${p(T.share)}; ` +
+        `капитал investor ${fmtM(r.rows.investor.nw)} против churn ${fmtM(r.rows.churn.nw)}`);
+    }
   }
   // «Должник»: медиана возраста, в котором бот сам закрыл стартовый долг (только по закрывшим), и доля партий без закрытия
   if (start === 'debtor') {
@@ -924,6 +996,14 @@ function criteria(all) {
     `stable: bondLadder ${fmtM(bl('stable'))} / saver ${fmtM(sv('stable'))}; chronic: bondLadder ${fmtM(bl('chronic'))} / fxAll ${fmtM(fxv('chronic'))}; ` +
     'справка: ' + COUNTRY_IDS.filter((c) => c === 'commodity' || c === 'classic').map((c) => `${c}: bondLadder ${fmtM(bl(c))} / saver ${fmtM(sv(c))}`).join(', ') +
     '; fundSaver / saver: ' + COUNTRY_IDS.map((c) => `${c} ${fmtM(fa(c))} / ${fmtM(sv(c))}`).join(', '));
+  // 13: частые перекладывания платят налог (churn беднее investor в Стабильной и Сырьевой; Хроническая — для справки),
+  // а доля госпенсии в покрытии у базовых ботов растёт в порядке Хроническая < Сырьевая < Стабильная
+  const ch13 = (c) => res[c].rows.churn.nw, inv = (c) => res[c].rows.investor.nw, sh = (c) => res[c].taxStats.share;
+  const pass13 = ch13('stable') < inv('stable') && ch13('commodity') < inv('commodity') && sh('chronic') < sh('commodity') && sh('commodity') < sh('stable');
+  const pc = (x) => (x * 100).toFixed(1).replace('.', ',') + '%';
+  add('13. churn беднее investor в Стабильной и Сырьевой, доля госпенсии: Хроническая < Сырьевая < Стабильная', pass13,
+    regimeIds.map((c) => `${c}${c === 'chronic' ? ' (справка)' : ''}: churn ${fmtM(ch13(c))} / investor ${fmtM(inv(c))}`).join(', ') +
+    '; доля госпенсии: ' + regimeIds.map((c) => `${c} ${pc(sh(c))}`).join(', '));
   return out;
 }
 
@@ -935,7 +1015,7 @@ function main(o) {
   const starts = o.start === 'all' ? START_IDS : [o.start];
   for (const st of starts) if (!D.STARTS[st]) { console.error('Неизвестный сценарий: ' + st + ' (есть: ' + START_IDS.join(', ') + ')'); process.exit(2); }
   console.log(`Боты: ${Object.keys(BASE_BOTS).length} базовых + ${Object.keys(FAMILY_BOTS).length} семейных (только в странах с полной семьёй) + ` +
-    `${Object.keys(FX_BOTS).length} валютных («Вкладчик», только в странах с валютой) + ${Object.keys(FIXED_BOTS).length} фиксированного дохода («Вкладчик», все страны), партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
+    `${Object.keys(FX_BOTS).length} валютных («Вкладчик», только в странах с валютой) + ${Object.keys(FIXED_BOTS).length} фиксированного дохода («Вкладчик», все страны) + ${Object.keys(TAX_BOTS).length} налоговый (churn, все страны), партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
   const res = {};
   for (const c of ids) {
     printCountryHead(c);
@@ -965,4 +1045,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, FX_BOTS, FIXED_BOTS, playGame, integrity, screenCheck, runCountry, criteria, printCountry, validateCountries };
+module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, FX_BOTS, FIXED_BOTS, TAX_BOTS, playGame, integrity, screenCheck, runCountry, criteria, printCountry, validateCountries };
