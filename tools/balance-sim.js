@@ -149,14 +149,36 @@ function validateCountries() {
     for (const k of ['fundFee', 'minRate', 'tau', 'slope', 'minYield']) if (!Number.isFinite(X[k])) errs.push(`CONFIG.fixed.${k}: ${X[k]}`);
     if (!(X.tau > 0)) errs.push(`CONFIG.fixed.tau: ${X.tau} ≤ 0`);
   }
+  // мировой рынок (зарубежный брокер): средняя и разброс конечны, разброс и дивиденды ≥ 0, шанс кризиса 0–1,
+  // обвал — два числа 0–1 по возрастанию, порог между кризисами — целое > 0
+  const W = D.CONFIG.world;
+  if (!W) errs.push('CONFIG.world (мировой рынок): нет параметров');
+  else {
+    const fin = (k) => Number.isFinite(W[k]);
+    for (const k of ['real', 'sd', 'div', 'floor', 'rebound', 'expect']) if (!fin(k)) errs.push(`CONFIG.world (мировой рынок).${k}: ${W[k]}`);
+    if (!(W.sd >= 0)) errs.push(`CONFIG.world (мировой рынок).sd: ${W.sd} < 0`);
+    if (!(W.div >= 0)) errs.push(`CONFIG.world (мировой рынок).div: ${W.div} < 0`);
+    if (!(W.crisis >= 0 && W.crisis <= 1)) errs.push(`CONFIG.world (мировой рынок).crisis: ${W.crisis} вне 0–1`);
+    const sh = W.shock;
+    if (!Array.isArray(sh) || sh.length !== 2 || !(sh[0] >= 0 && sh[0] <= sh[1] && sh[1] <= 1))
+      errs.push(`CONFIG.world (мировой рынок).shock: ${JSON.stringify(sh)} — нужны два числа 0–1 по возрастанию`);
+    if (!(Number.isInteger(W.gap) && W.gap > 0)) errs.push(`CONFIG.world (мировой рынок).gap: ${W.gap} — нужно целое число лет > 0`);
+    if (!(Number.isInteger(W.reboundYears) && W.reboundYears >= 0)) errs.push(`CONFIG.world (мировой рынок).reboundYears: ${W.reboundYears}`);
+  }
   for (const [cid, K] of Object.entries(D.COUNTRIES)) {
     // долгосрочная ставка облигаций — у каждой страны, включая «Обычную»
     const L = K.bonds && K.bonds.longRate;
     if (!(L >= 0 && L <= 1)) errs.push(`${cid}, bonds.longRate: ${L} вне 0–1`);
-    // налог и социалка: у «Обычной» блоков нет (экономика v1)
+    // брокер — только у страны с валютой, комиссия перевода 0–0,1
+    if (K.broker) {
+      if (!K.fx) errs.push(`${cid}, broker (брокер): блок брокера у страны без валюты`);
+      if (!(Number.isFinite(K.broker.fee) && K.broker.fee >= 0 && K.broker.fee <= 0.1)) errs.push(`${cid}, broker.fee (брокер): ${K.broker.fee} вне 0–0,1`);
+    }
+    // налог, социалка и брокер: у «Обычной» блоков нет (экономика v1)
     if (K.classic) {
       if (K.tax) errs.push(`${cid}, tax: у «Обычной» блока налога быть не должно`);
       if (K.social) errs.push(`${cid}, social: у «Обычной» блока социалки быть не должно`);
+      if (K.broker) errs.push(`${cid}, broker (брокер): у «Обычной» блока брокера быть не должно`);
       continue;
     }
     const in01 = (x) => Number.isFinite(x) && x >= 0 && x <= 1;
@@ -250,6 +272,23 @@ function integrity(s) {
     if (!Number.isFinite(c) || c < 0) return 'cost.fx=' + c;
     if (E.fxValue(s) < 1 && c !== 0) return `cost.fx=${c} при стоимости ${E.fxValue(s)}`;
   } else if (s.cost.fx !== 0) return 'cost.fx=' + s.cost.fx + ' в стране без валюты';
+  // зарубежный брокер и мировой рынок: есть ровно в стране с брокером; доллары ≥ 0, цена покупки по правилу позиций,
+  // ниже «Инвестора» позиция пуста; мировой рынок — конечные числа, отскок ≥ 0
+  const hasBroker = !!D.COUNTRIES[s.country].broker && hasFx;
+  if (!hasBroker && (s.abroad !== null || s.world !== null)) return 'брокер в стране без брокера: ' + JSON.stringify({ abroad: s.abroad, world: s.world });
+  if (hasBroker) {
+    const A = s.abroad, W = s.world;
+    if (!A || !W) return 'нет брокера или мирового рынка в стране с брокером';
+    if (!Number.isFinite(A.usd) || A.usd < 0) return 'abroad.usd=' + A.usd;
+    const c = s.cost.abroad;
+    if (!Number.isFinite(c) || c < 0) return 'cost.abroad=' + c;
+    if (E.abroadValue(s) < 1 && c !== 0) return `cost.abroad=${c} при стоимости ${E.abroadValue(s)}`;
+    if (!((D.DIFFICULTIES.find((d) => d.id === s.difficulty) || {}).level >= 3) && A.usd !== 0) return `abroad.usd=${A.usd} на уровне ${s.difficulty}`;
+    if ((W.last !== null && !Number.isFinite(W.last)) || !Number.isFinite(W.rebound) || W.rebound < 0 || !Number.isFinite(W.lastCrisis) || typeof W.crisis !== 'boolean')
+      return 'мировой рынок: ' + JSON.stringify(W);
+  } else if (s.cost.abroad !== 0) return 'cost.abroad=' + s.cost.abroad + ' в стране без брокера';
+  for (const k of ['abroadBought', 'abroadSold', 'abroadFees', 'taxDecl', 'worldCrises']) if (!Number.isFinite(s.stats[k]) || s.stats[k] < 0) return `stats.${k}=${s.stats[k]}`;
+  for (const k of ['realAbroad', 'worldX']) if (!Number.isFinite(s.stats[k]) || !(s.stats[k] > 0)) return `stats.${k}=${s.stats[k]}`;
   // фиксированный доход: фонд — по правилу цены покупки; срочные вклады и выпуски — сроки из списка, числа конечны,
   // год конца срока не раньше текущего (вклад с продлением в последнем году партии продлевать уже некуда)
   if (!Number.isFinite(s.fund) || s.fund < 0) return 'fund=' + s.fund;
@@ -285,7 +324,7 @@ function integrity(s) {
   if (!K.tax && s.tax !== null) return 'налог в стране без налога: ' + JSON.stringify(s.tax);
   if (K.tax) {
     const T = s.tax;
-    if (!T || !num(T.income) || T.income < 0 || !num(T.short) || !num(T.long)) return 'счётчики налога: ' + JSON.stringify(T);
+    if (!T || !num(T.income) || T.income < 0 || !num(T.short) || !num(T.long) || !num(T.div) || T.div < 0 || !num(T.abroad)) return 'счётчики налога: ' + JSON.stringify(T);
   }
   for (const k of ['taxPaid', 'taxIncome', 'taxSales', 'taxSaved', 'benefitGot']) if (!num(s.stats[k]) || s.stats[k] < 0) return `stats.${k}=${s.stats[k]}`;
   if (!num(s.benefit) || s.benefit < 0) return 'benefit=' + s.benefit;
@@ -595,12 +634,31 @@ const TAX_BOTS = {
     },
   },
 };
-const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS, FX_BOTS, FIXED_BOTS, TAX_BOTS);
+// Боты брокера: «Инвестор», семья и карьера как у базовых, только в странах с брокером. Как investor, но рост — у брокера.
+const BROKER_BOTS = {
+  foreignAll: {
+    desc: 'как investor, но всё сверх подушки — в зарубежный индекс, местного индекса не держит',
+    difficulty: 'investor',
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); topUpCushion(s); if (s.cash > 0) E.act(s, 'buyAbroad', s.cash); },
+  },
+  foreignHalf: {
+    desc: 'подушка на вкладе, остальное пополам в местный и зарубежный индекс',
+    difficulty: 'investor',
+    year: (s) => {
+      E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); topUpCushion(s);
+      if (s.cash > 0) E.act(s, 'buyStocks', Math.round(s.cash / 2));
+      if (s.cash > 0) E.act(s, 'buyAbroad', s.cash);
+    },
+  },
+};
+const BOTS = Object.assign({}, BASE_BOTS, FAMILY_BOTS, FX_BOTS, FIXED_BOTS, TAX_BOTS, BROKER_BOTS);
 const familyFull = (country) => D.COUNTRIES[country].family === 'full';
 const hasFx = (country) => !!D.COUNTRIES[country].fx;
 const hasTax = (country) => !!D.COUNTRIES[country].tax;
+const hasBroker = (country) => hasFx(country) && !!D.COUNTRIES[country].broker;
 const botsFor = (country) => [...Object.keys(BASE_BOTS), ...(familyFull(country) ? Object.keys(FAMILY_BOTS) : []),
-  ...(hasFx(country) ? Object.keys(FX_BOTS) : []), ...Object.keys(FIXED_BOTS), ...Object.keys(TAX_BOTS)];
+  ...(hasFx(country) ? Object.keys(FX_BOTS) : []), ...Object.keys(FIXED_BOTS), ...Object.keys(TAX_BOTS),
+  ...(hasBroker(country) ? Object.keys(BROKER_BOTS) : [])];
 
 // Нагрузка планирования (вне критериев). Решение — действие бота, изменившее состояние: успешный вызов E.act, кроме
 // повторного выбора уже выбранного уровня, и поиск работы без успеха (он тоже тратит попытку). Счётчик оборачивает E.act
@@ -749,7 +807,7 @@ function regimeStats(games) {
 
 // Прогон одного сценария в одной стране. Статистика режимов — только по «Выпускнику».
 function runCountry(country, start, runs, seed) {
-  const rows = {}; const all = []; const fxGames = []; const fixedGames = [];
+  const rows = {}; const all = []; const fxGames = []; const fixedGames = []; const brokerGames = [];
   for (const name of botsFor(country)) {
     const games = [];
     for (let i = 0; i < runs; i++) games.push(playGame(name, country, start, seed + i));
@@ -784,6 +842,7 @@ function runCountry(country, start, runs, seed) {
     if (BASE_BOTS[name]) all.push(...games.map((g) => Object.assign(g, { bot: name })));
     if (FX_BOTS[name]) fxGames.push(...games.map((g) => Object.assign(g, { bot: name })));
     if (FIXED_BOTS[name]) fixedGames.push(...games.map((g) => Object.assign(g, { bot: name })));
+    if (BROKER_BOTS[name]) brokerGames.push(...games.map((g) => Object.assign(g, { bot: name })));
     if (games[0].ctx.fx) rows[name].fxShare = med(games.map((g) => g.ctx.fx.share));
     // налоги и социалка (страны с режимами): медианы уплаченного налога и сбережённого льготой, пособия, доля госпенсии в покрытии
     if (f[0].taxes) rows[name].tax = { paid: med(f.map((x) => x.taxes.paid)), saved: med(f.map((x) => x.taxes.saved)),
@@ -820,15 +879,32 @@ function runCountry(country, start, runs, seed) {
     y1: med(fixedGames.filter((g) => g.bot === 'bondLadder').flatMap((g) => g.ctx.y1)),
     y10: med(fixedGames.filter((g) => g.bot === 'bondLadder').flatMap((g) => g.ctx.y10)),
   } : null;
-  // лучший бот и критерии — только по базовым ботам
+  // нагрузка планирования ботов брокера — отдельно (вне критериев)
+  const brYears = brokerGames.reduce((a, g) => a + g.ctx.years, 0);
+  const BRL = (k) => brokerGames.reduce((a, g) => a + g.ctx.load[k], 0) / brYears;
+  const brokerLoad = brokerGames.length ? { plan: BRL('plan'), planRep: BRL('planRep'), plan3: BRL('plan3') } : null;
+  // мировой рынок по «Выпускнику» (партии foreignAll): средняя реальная доходность в $ за год (геометрическая, с кризисами),
+  // доля лет с мировым кризисом, рост мирового и местного индекса за партию в реальных ₽, комиссии и спред, декларация (в ценах старта)
+  const faGames = brokerGames.filter((g) => g.bot === 'foreignAll');
+  const worldStats = start === 'graduate' && faGames.length ? (() => {
+    const A = faGames.map((g) => g.final.abroad);
+    return {
+      real: med(A.map((x) => Math.pow(x.worldX, 1 / x.years) - 1)),
+      crisisYears: A.reduce((a, x) => a + x.crises, 0) / A.reduce((a, x) => a + x.years, 0),
+      realAbroad: med(A.map((x) => x.realAbroad)), realStock: med(A.map((x) => x.realStock)),
+      fees: med(A.map((x) => x.fees)), decl: med(A.map((x) => x.decl)),
+    };
+  })() : null;
+  // лучший бот и критерии 1–13 — только по базовым ботам; лучший по всем ботам страны — для критерия 14
   const best = Object.keys(BASE_BOTS).sort((a, b) => rows[b].cov - rows[a].cov)[0];
+  const bestAll = Object.keys(rows).sort((a, b) => rows[b].cov - rows[a].cov)[0];
   const years = all.reduce((a, g) => a + g.ctx.years, 0);
   const events = { perYear: all.reduce((a, g) => a + g.ctx.events, 0) / years, family: all.reduce((a, g) => a + g.ctx.familyEvents, 0) / years };
   // нагрузка событиями на ленте (базовые боты): новости, решения (без уведомлений) и уведомления в год, доли тяжёлых лет
   const L = (k) => all.reduce((a, g) => a + g.ctx.load[k], 0) / years;
   const load = { news: L('news'), dec: L('dec'), toast: L('toast'), big: L('big'), dec3: L('dec3'), now2: L('now2'), plan: L('plan'), planRep: L('planRep'), plan3: L('plan3') };
   const family = familyFull(country);
-  return { rows, best, runs, events, load, fxLoad, fxStats, fixedLoad, fixedStats, taxStats, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
+  return { rows, best, bestAll, runs, events, load, fxLoad, fxStats, fixedLoad, fixedStats, brokerLoad, worldStats, taxStats, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
     parents: family ? parentStats(all) : null,
     regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
 }
@@ -891,7 +967,7 @@ function printCountry(id, start, r) {
     console.log(pad(name, 10) + lpad(fmtM(x.nw), 11) + lpad(fmtM(x.p10), 11) + lpad(x.cov.toFixed(2), 10) + lpad(x.happy.toFixed(0), 9) +
       lpad(Math.round(x.twin * 100) + '%', 9) + '  ' + x.grade);
   }
-  console.log(`лучший бот (по медиане покрытия): ${r.best}`);
+  console.log(`лучший бот (по медиане покрытия): ${r.best}; по всем ботам: ${r.bestAll}`);
   if (r.family) {
     console.log('дети (среднее число / средние траты за партию, млн в ценах старта): ' +
       Object.entries(r.rows).map(([name, x]) => `${name} ${x.kids.toFixed(1).replace('.', ',')} / ${fmtM(x.kidSpent).replace(' млн', '')}`).join(', '));
@@ -948,9 +1024,19 @@ function printCountry(id, start, r) {
         Object.entries(X.bots).map(([b, v]) => `${b} ${fmtM(v.income).replace(' млн', '')} / ${fmtM(v.sold).replace(' млн', '')} / ${fmtM(v.lost).replace(' млн', '')}`).join(', ') +
         `; доходность облигаций (медиана по годам): 1 год ${p(X.y1)}, 10 лет ${p(X.y10)}`);
     }
+    if (r.brokerLoad) {
+      const F = r.brokerLoad;
+      console.log(`нагрузка планирования (боты брокера, вне критериев): решений за ход ${n(F.plan)} без повтора, ${n(F.planRep)} с «Как в прошлом году»; ` +
+        `ходов с >3 решениями с повтором ${p(F.plan3)} (ориентир ≤ 3 за ход)`);
+    }
+    if (r.worldStats) {
+      const W = r.worldStats, x = (v) => '×' + (v < 100 ? v.toFixed(1).replace('.', ',') : Math.round(v));
+      console.log(`мировой рынок (партии foreignAll, медианы): реальная доходность в $ ${p(W.real)} в год, лет с мировым кризисом ${p(W.crisisYears)}; ` +
+        `за партию в реальных ₽ мировой индекс ${x(W.realAbroad)}, местный ${x(W.realStock)}; комиссии и спред ${fmtM(W.fees)}, декларация ${fmtM(W.decl)}`);
+    }
     if (r.taxStats) {
       const T = r.taxStats, m = (v) => fmtM(v).replace(' млн', '');
-      const who = [...Object.keys(BASE_BOTS), 'churn', 'fxAll', 'bondLadder'].filter((b) => r.rows[b] && r.rows[b].tax);
+      const who = [...Object.keys(BASE_BOTS), 'churn', 'fxAll', 'bondLadder', 'foreignAll'].filter((b) => r.rows[b] && r.rows[b].tax);
       console.log('налоги (медианы за партию, млн в ценах старта; уплачено / сберегла льгота): ' +
         who.map((b) => `${b} ${m(r.rows[b].tax.paid)} / ${m(r.rows[b].tax.saved)}`).join(', '));
       console.log(`социалка (базовые боты): пособий за партию в среднем ${fmtM(T.benefit)}, доля госпенсии в покрытии (медиана) ${p(T.share)}; ` +
@@ -1043,6 +1129,15 @@ function criteria(all) {
   add('13. churn беднее investor в Стабильной и Сырьевой, доля госпенсии: Хроническая < Сырьевая < Стабильная', pass13,
     regimeIds.map((c) => `${c}${c === 'chronic' ? ' (справка)' : ''}: churn ${fmtM(ch13(c))} / investor ${fmtM(inv(c))}`).join(', ') +
     '; доля госпенсии: ' + regimeIds.map((c) => `${c} ${pc(sh(c))}`).join(', '));
+  // 14: мировой рынок спасает от слабой экономики (foreignAll богаче investor в Хронической), а в сильной комиссии и декларация
+  // делают его хуже своего индекса (беднее в Стабильной); лучший бот по всем ботам страны — не один и тот же везде.
+  // Сырьевая и foreignHalf — для справки
+  const fw = (c) => res[c].rows.foreignAll.nw, fh = (c) => res[c].rows.foreignHalf.nw;
+  const bestsAll = regimeIds.map((c) => res[c].bestAll);
+  add('14. foreignAll богаче investor в Хронической и беднее в Стабильной, лучший по всем ботам зависит от страны',
+    fw('chronic') > inv('chronic') && fw('stable') < inv('stable') && new Set(bestsAll).size > 1,
+    regimeIds.map((c) => `${c}${c === 'commodity' ? ' (справка)' : ''}: foreignAll ${fmtM(fw(c))} / investor ${fmtM(inv(c))} (foreignHalf ${fmtM(fh(c))})`).join(', ') +
+    '; лучший по всем ботам: ' + regimeIds.map((c, i) => `${c}: ${bestsAll[i]}`).join(', '));
   return out;
 }
 
@@ -1054,7 +1149,7 @@ function main(o) {
   const starts = o.start === 'all' ? START_IDS : [o.start];
   for (const st of starts) if (!D.STARTS[st]) { console.error('Неизвестный сценарий: ' + st + ' (есть: ' + START_IDS.join(', ') + ')'); process.exit(2); }
   console.log(`Боты: ${Object.keys(BASE_BOTS).length} базовых + ${Object.keys(FAMILY_BOTS).length} семейных (только в странах с полной семьёй) + ` +
-    `${Object.keys(FX_BOTS).length} валютных («Вкладчик», только в странах с валютой) + ${Object.keys(FIXED_BOTS).length} фиксированного дохода («Вкладчик», все страны) + ${Object.keys(TAX_BOTS).length} налоговый (churn, все страны), партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
+    `${Object.keys(FX_BOTS).length} валютных («Вкладчик», только в странах с валютой) + ${Object.keys(FIXED_BOTS).length} фиксированного дохода («Вкладчик», все страны) + ${Object.keys(TAX_BOTS).length} налоговый (churn, все страны) + ${Object.keys(BROKER_BOTS).length} брокера («Инвестор», страны с брокером), партий на бота: ${o.runs}, сиды ${o.seed}–${o.seed + o.runs - 1}, сценарии: ${starts.join(', ')}`);
   const res = {};
   for (const c of ids) {
     printCountryHead(c);
@@ -1084,4 +1179,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, FX_BOTS, FIXED_BOTS, TAX_BOTS, playGame, integrity, screenCheck, runCountry, criteria, printCountry, validateCountries };
+module.exports = { BOTS, BASE_BOTS, FAMILY_BOTS, FX_BOTS, FIXED_BOTS, TAX_BOTS, BROKER_BOTS, playGame, integrity, screenCheck, runCountry, criteria, printCountry, validateCountries };
