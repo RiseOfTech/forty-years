@@ -42,6 +42,15 @@
     return rand(t0);
   }
   const worldRandn = (s, k) => { const u = Math.max(1e-12, worldRand(s, k)); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * worldRand(s, k + 1)); };
+  // Отдельный поток компаний местного рынка (add-single-stocks): от сида, года и номера броска k = 16 · место + n
+  // (n: 0 — беда, 1 — длина беды, 2 — исход, 3–4 — шум года, 5 — ложная тревога, 6 — текст сигнала, 7 — просадка,
+  // 8 — срок до новой компании, 9 — долг, 10 — качество, 11 — название, 12 — отскок). Константы другие, чем у monthRand,
+  // fxRand и worldRand; основной RNG и другие потоки не трогаются. Чистая функция: порядок бросков не важен.
+  function firmRand(s, k) {
+    const t0 = { rng: (s.seed ^ Math.imul(s.year, 0x2C1B3C6D | 0) ^ Math.imul(k + 1, 0x297A2D39 | 0)) | 0 };
+    return rand(t0);
+  }
+  const firmRandn = (s, k) => { const u = Math.max(1e-12, firmRand(s, k)); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * firmRand(s, k + 1)); };
   // Мировая инфляция года — общая для курса и мирового рынка: бросок k = 1 потока курса (чистая функция от сида и года)
   const worldInfOf = (s) => { const X = C.fx; return clamp(X.worldInf + fxRandn(s, 1) * X.worldInfSd, X.worldInfMin, X.worldInfMax); };
 
@@ -76,7 +85,7 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 17, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 18, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       // фиксированный доход («Вкладчик»): фонд ликвидности (₽), срочные вклады { id, term, rate, base, value, cost, ends, renew }
@@ -95,6 +104,10 @@
       // зарубежный брокер: доллары в зарубежном индексе; мировой рынок — номинальная доходность $ прошлого года, кризис этого года,
       // годы отскока, год последнего кризиса. Оба null — в стране нет брокера (на любом уровне, иначе ведутся всегда)
       abroad: null, world: null,
+      // компании местного рынка (страны с режимами, любой уровень; null в «Обычной»): места по порядку отраслей
+      // { id, slot, sector, name, debt, quality, listed, state: 'ok' | 'trouble' | 'gone', left, signal, signalled, ret, relist };
+      // позиции игрока по id компании { value, cost, held } (с «Инвестора»); nextFirmId — id следующей компании
+      firms: null, shares: {}, nextFirmId: 1,
       // переводы хода из наличных ({ act, share }) для «Как в прошлом году»; lastPlan — переводы прошлого хода
       plan: { moves: [], repeated: false }, lastPlan: [],
       salary: C.startSalary, employed: 1, partner: null, kids: [], car: false,
@@ -125,7 +138,11 @@
         abroadBought: 0, abroadSold: 0, abroadFees: 0, taxDecl: 0, realAbroad: 1, worldX: 1, worldCrises: 0,
         // ограничения на деньги за рубежом (add-isolation-regime): входов в изоляцию, заморозок с непустой позицией;
         // заморожено временно и навсегда, разморожено — в ценах старта (по стоимости вывода в момент события)
-        isolations: 0, freezes: 0, frozenTemp: 0, frozenLost: 0, unfrozen: 0 },
+        isolations: 0, freezes: 0, frozenTemp: 0, frozenLost: 0, unfrozen: 0,
+        // компании (add-single-stocks): рынок — бед, банкротств, сигналов, ложных тревог, банкротств без сигнала (на любом уровне);
+        // игрок — куплено, продано, потеряно в банкротствах, дивиденды (в ценах старта), банкротств и сигналов по своим, продаж по сигналу
+        firmTroubles: 0, firmBusts: 0, firmSignals: 0, firmFalse: 0, bustNoSignal: 0,
+        sharesBought: 0, sharesSold: 0, sharesLost: 0, sharesDiv: 0, bustsHeld: 0, signalsHeld: 0, signalSales: 0, signalSalesFalse: 0 },
       twin: 0, history: [], log: [], final: null,
     };
     const K = countryOf(s);
@@ -139,6 +156,8 @@
       s.abroad = { usd: 0, temp: 0, lost: 0, until: 0 };
       s.world = { last: null, crisis: false, rebound: 0, lastCrisis: -10 };
     }
+    // компании — только в стране с режимами (на любом уровне); скрытые параметры — из потока firmRand
+    if (!K.classic) s.firms = C.firms.order.map((sector, slot) => newFirm(s, slot, sector));
     // домохозяйство и статистика детей — только в полной семье; в «Обычной» форма как в v1, кроме детей-объектов
     if (K.family === 'full') {
       // брак: marriages — номер последнего брака, exes — бывшие партнёры (для алиментов), heavyUntil — кулдаун тяжёлых ударов,
@@ -218,13 +237,16 @@
   const lotKey = (k) => k === 'terms' || k === 'bonds';
   const posValue = (s, k) => (k === 'fx' ? fxValue(s) : k === 'abroad' ? abroadValue(s) : lotKey(k) ? lotsValue(s[k]) : s[k]);
   // на «Новичке» фонд и лоты пусты, без брокера зарубежный индекс 0: слагаемые — нули, и суммы бит-в-бит как раньше
-  const assets = (s) => s.cash + s.fund + s.deposit + lotsValue(s.terms) + lotsValue(s.bonds) + fxValue(s) + s.stocks + abroadValue(s) + (s.home ? s.home.value : 0);
+  // Акции компаний: сумма стоимостей позиций (без позиций и в «Обычной» — 0)
+  const sharesValue = (s) => Object.keys(s.shares).reduce((a, id) => a + s.shares[id].value, 0);
+  const sharesCost = (s) => Object.keys(s.shares).reduce((a, id) => a + s.shares[id].cost, 0);
+  const assets = (s) => s.cash + s.fund + s.deposit + lotsValue(s.terms) + lotsValue(s.bonds) + fxValue(s) + s.stocks + sharesValue(s) + abroadValue(s) + (s.home ? s.home.value : 0);
   // Ликвидность для подушки (счастье, предупреждение перед долгом): наличные, фонд, вклад, валюта — без срочных вкладов и облигаций
   const liquidity = (s) => s.cash + s.fund + s.deposit + fxValue(s);
   const netWorth = (s) => assets(s) - totalDebt(s);
   // Снимок счетов и долгов (для «чем заплачено» у событий): те же слагаемые, что в assets и totalDebt
   const wallet = (s) => ({ cash: s.cash, fund: s.fund, deposit: s.deposit, fx: fxValue(s), terms: lotsValue(s.terms), bonds: lotsValue(s.bonds),
-    stocks: s.stocks, abroad: abroadValue(s), home: s.home ? s.home.value : 0, card: s.card, loans: s.loans.reduce((a, l) => a + l.balance, 0) });
+    stocks: s.stocks, shares: sharesValue(s), abroad: abroadValue(s), home: s.home ? s.home.value : 0, card: s.card, loans: s.loans.reduce((a, l) => a + l.balance, 0) });
   // Разница снимков: только ненулевые ключи, до рубля
   function walletDiff(a, b) {
     const out = {};
@@ -422,7 +444,8 @@
   // ---------- Деньги ----------
   // Позиции вклада и акций (k — 'deposit' | 'stocks'): вне рынка всё изменение идёт через эти два помощника.
   // Пополнение / покупка: стоимость и цена покупки растут на x.
-  function putTo(s, k, x) {
+  function putTo(s, k, x, id) {
+    if (k === 'shares') return sharesBuy(s, x, id);
     if (k === 'fx') return fxBuy(s, x);
     if (k === 'abroad') return abroadBuy(s, x);
     if (k === 'stocks') holdBuy(s, 'stocks', x);
@@ -430,7 +453,8 @@
   }
   // Снятие / продажа: цена покупки уменьшается на ту же долю, что и стоимость (средняя цена).
   // Продажа акций — реализованная прибыль (выручка − цена покупки проданной доли) в налог года.
-  function takeFrom(s, k, x) {
+  function takeFrom(s, k, x, id) {
+    if (k === 'shares') return sharesSell(s, x, id);
     if (k === 'fx') return fxSell(s, x);
     if (k === 'abroad') return abroadSell(s, x);
     const v = s[k], c0 = s.cost[k];
@@ -442,6 +466,92 @@
       if (s.cost.stocks === 0) s.held.stocks = null;
     }
   }
+  // ---------- Компании местного рынка (add-single-stocks) ----------
+  const FC = C.firms;
+  const sectorOf = (f) => FC.sectors[f.sector];
+  const firmById = (s, id) => (s.firms ? s.firms.find((f) => f.id === +id) || null : null);
+  // компания на рынке (не пустое место)
+  const listedFirm = (s, id) => { const f = firmById(s, id); return f && f.state !== 'gone' ? f : null; };
+  const firmTitle = (s, id) => { const f = firmById(s, id); return f ? D.FIRM_TEXT.title(f.name, sectorOf(f).name) : '«…»'; };
+  // целое из диапазона [a, b] по броску u; доля из диапазона [a, b]
+  const pickInt = (ab, u) => ab[0] + Math.floor(u * (ab[1] - ab[0] + 1));
+  const pickIn = (ab, u) => ab[0] + u * (ab[1] - ab[0]);
+  // Новая компания на месте slot: долговая нагрузка по весам отрасли (бросок 9), качество 0–1 (10), название, которого
+  // сейчас нет на рынке (11). Ничего, кроме потока firmRand, не трогает.
+  function newFirm(s, slot, sector) {
+    const S = FC.sectors[sector], k0 = 16 * slot;
+    let x = firmRand(s, k0 + 9), debt = 'high';
+    for (const d of ['low', 'mid', 'high']) { x -= S.debt[d]; if (x < 0) { debt = d; break; } }
+    const used = new Set((s.firms || []).map((f) => f.name));
+    const pool = D.FIRM_TEXT.names[sector].filter((n) => !used.has(n));
+    const list = pool.length ? pool : D.FIRM_TEXT.names[sector];
+    const name = list[Math.floor(firmRand(s, k0 + 11) * list.length)];
+    return { id: s.nextFirmId++, slot, sector, name, debt, quality: firmRand(s, k0 + 10), listed: s.year,
+      state: 'ok', left: 0, signal: null, signalled: false, ret: null, relist: null };
+  }
+  // Покупка акций компании id на x рублей (наличные двигает вызывающий код): средний год покупки по позиции, цена покупки
+  function sharesBuy(s, x, id) {
+    const p = s.shares[id] || (s.shares[id] = { value: 0, cost: 0, held: null });
+    if (x > 0) p.held = p.cost > 0 && p.held != null ? (p.held * p.cost + s.year * x) / (p.cost + x) : s.year;
+    p.value += x; p.cost += x;
+    s.stats.sharesBought += x / s.priceIndex;
+  }
+  // Продажа на x рублей (не больше стоимости): цена покупки — на ту же долю, прибыль — в налог года по году покупки позиции;
+  // пустая позиция удаляется
+  function sharesSell(s, x, id) {
+    const p = s.shares[id];
+    if (!p) return;
+    const v = p.value, c0 = p.cost;
+    p.cost = v > 0 ? c0 * (1 - x / v) : 0;
+    p.value -= x;
+    if (p.value < 1) p.cost = 0;
+    realize(s, x - (c0 - p.cost), p.held);
+    s.stats.sharesSold += x / s.priceIndex;
+    if (p.value < 1) delete s.shares[id];
+  }
+  // Изменение стоимости позиции рынком (обвал, просадка, отскок, доходность): цена покупки не меняется. Возвращает изменение.
+  function sharesMove(s, id, f) {
+    const p = s.shares[id];
+    if (!p) return 0;
+    const v0 = p.value;
+    p.value = round(p.value * f);
+    const d = p.value - v0;
+    // остаток меньше рубля (крошечная позиция после просадки) — как продажа за остаток: позиция удаляется, убыток — в налог
+    if (p.value < 1) { realize(s, p.value - p.cost, p.held); delete s.shares[id]; }
+    return d;
+  }
+  // Нехватка (тяжёлый удар, лента, доля при разводе): продать акций компаний на rest рублей — с самой крупной позиции,
+  // запись в журнал. Возвращает, сколько получено.
+  function fromShares(s, rest) {
+    let got = 0;
+    while (rest - got > 0) {
+      const ids = Object.keys(s.shares);
+      if (!ids.length) break;
+      const id = ids.reduce((a, b) => (s.shares[b].value > s.shares[a].value ? b : a));
+      const x = Math.min(s.shares[id].value, rest - got);
+      sharesSell(s, x, id);
+      got += x;
+    }
+    if (got > 0) log(s, D.FIRM_TEXT.shortLog(got), 'warn');
+    return got;
+  }
+  // Продажа всех позиций по компаниям ids (новость «Тревожные новости»): по правилу продажи, деньги в наличные
+  function sellSignalled(s, ids) {
+    const mk = taxMark(s);
+    let amount = 0;
+    ids.forEach((id) => {
+      const p = s.shares[id];
+      if (!p || !(p.value >= 1)) return;
+      const x = p.value;
+      sharesSell(s, x, id); s.cash += x; amount += x;
+      s.stats.signalSales++;
+      // продажа по ложной тревоге (для отчёта balance-sim; игроку не показывается)
+      const f = firmById(s, id);
+      if (f && f.signal && f.signal.fake) s.stats.signalSalesFalse++;
+    });
+    return { amount, note: amount >= 1 ? taxNote(s, mk) : '' };
+  }
+
   // Средний год покупки (индекс, валюта): среднее прежнего года и текущего, взвешенное по цене покупки до покупки и сумме x
   function holdBuy(s, k, x) {
     if (!(x > 0)) return;
@@ -696,7 +806,7 @@
     return rest;
   }
   // Оплата тяжёлого удара (лечение, похороны, юрист при разводе): наличные → фонд → вклад → валюта → срочные вклады (досрочно)
-  // → облигации → акции → зарубежный индекс (по стоимости вывода) → кредитка. Продажа акций и облигаций мимо действий игрока — не паника (panicSold не растёт).
+  // → облигации → акции → акции компаний (с самой крупной позиции) → зарубежный индекс (по стоимости вывода) → кредитка. Продажа акций и облигаций мимо действий игрока — не паника (panicSold не растёт).
   // Возвращает сумму на кредитке.
   function payHeavy(s, amount) {
     let rest = round(amount);
@@ -709,6 +819,7 @@
     if (rest > 0) rest -= fromBonds(s, rest);
     const fs = Math.min(s.stocks, rest); takeFrom(s, 'stocks', fs); rest -= fs;
     if (fs > 0) log(s, `Не хватило наличных и вклада — продано акций на ${money(fs)}.`, 'warn');
+    if (rest > 0) rest -= fromShares(s, rest);
     if (rest > 0) rest -= fromAbroad(s, rest);
     return rest > 0 ? pay(s, rest) : 0;
   }
@@ -868,7 +979,7 @@
     const T = round(q * common - eq);
     return { q, prenup: P.prenup, common: round(common), personal: round(personal), commonHome, mode: m, T, loss, eq, share: Math.max(0, T + eq) };
   }
-  // Выплата партнёру: наличные → фонд → вклад → валюта → срочные вклады → облигации → акции → зарубежный индекс → кредит.
+  // Выплата партнёру: наличные → фонд → вклад → валюта → срочные вклады → облигации → акции → акции компаний → зарубежный индекс → кредит.
   // Продажа акций и облигаций мимо действий игрока (не паника).
   function payOut(s, amount) {
     let rest = round(amount);
@@ -880,6 +991,7 @@
     if (rest > 0) rest -= fromTerms(s, rest);
     if (rest > 0) rest -= fromBonds(s, rest);
     take('stocks');
+    if (rest > 0) rest -= fromShares(s, rest);
     if (rest > 0) rest -= fromAbroad(s, rest);
     if (rest > 0) addLoan(s, D.MARRIAGE_TEXT.payoutLoan, rest, s.macro.keyRate + C.mortgageSpread, M.payoutYears, 'payout');
     return rest;
@@ -1120,6 +1232,8 @@
       // seize — позиция и цена покупки обнуляются без налога (средний год покупки — тоже)
       seize: (k) => {
         if (lotKey(k)) { s[k] = []; return; }
+        // акции компаний: все позиции без налога
+        if (k === 'shares') { s.shares = {}; return; }
         if (k === 'fx') {
           if (!s.fx) return;
           s.stats.fxSold += fxValue(s) / s.priceIndex;
@@ -1142,7 +1256,9 @@
       },
       // стоимость позиции в рублях (валютный счёт — по курсу продажи, без валюты — 0; зарубежный индекс — стоимость вывода,
       // только свободной части, без брокера — 0; terms / bonds — сумма стоимостей лотов)
-      value: (k) => (k === 'abroad' ? abroadFree(s) : posValue(s, k)),
+      value: (k) => (k === 'abroad' ? abroadFree(s) : k === 'shares' ? sharesValue(s) : posValue(s, k)),
+      // «Тревожные новости»: продать все позиции по компаниям ids; { amount, note } — выручка и строка о налоге
+      sellSignalled: (ids) => sellSignalled(s, ids),
       // социалка страны: есть ли она; пособие при выборе варианта «Сокращения» (emp — занятость после выбора): quote — без
       // изменения состояния, benefit — назначить на этот год (вызывать до изменения зарплаты); без социалки — 0
       social: () => !!socialOf(s),
@@ -1385,6 +1501,8 @@
     if (s.macro.regimeChanged) s.pending.push('regimeChange');
     if (s.card > Math.max(budget(s).income, C.startSalary * s.priceIndex)) s.pending.push('debtCrisis');
     if (s.macro.crisis) s.pending.push('crisis');
+    // «Тревожные новости» — сигналы и банкротства по компаниям из портфеля (firmsStart), без бросков
+    if (s.macro.firmNews && s.macro.firmNews.length) s.pending.push('firmNews');
     if (s.employed >= 1 && rand(s) < s.macro.layoffChance) s.pending.push('layoff');
     // семейные места 5–6 — только в полной семье; в «Обычной» RNG на них не тратится.
     // pre — то, что слот решил при броске (кто болеет, причина утраты), для init событий
@@ -1564,7 +1682,78 @@
     s.yearEvents = [];
     genMacro(s);
     fixedNewYear(s);
+    firmsStart(s);
     rollEvents(s);
+  }
+
+  // Начало года в стране с компаниями (после экономики года, до очереди событий): обвал по множителю отрасли, затем по местам
+  // в порядке отраслей — выход новой компании, исход беды (банкротство или отскок), новая беда, сигнал беды или ложная тревога
+  // с просадкой цены. Все броски — firmRand, от позиции и уровня не зависят. Позиции игрока меняют только стоимость
+  // (в прибыль за год); сигналы и банкротства по своим — в s.macro.firmNews (новость года); журнал — с «Инвестора».
+  function firmsStart(s) {
+    if (!s.firms) return;
+    const m = s.macro, st = s.stats, T = D.FIRM_TEXT, PI = s.priceIndex, inv = levelOf(s) >= 3;
+    const news = m.firmNews = [];
+    // изменение стоимости позиций в начале года (обвал, просадки, отскок, банкротства) — для строки итогов года
+    m.sharesStart = 0;
+    const bad = D.BAD_REGIMES.includes(m.regime);
+    // год входа в плохой режим (первый год партии — не вход: режим не сменился, а начался)
+    const entered = bad && m.regimeChanged && s.year > 1;
+    const gain = (id, f) => { const d = sharesMove(s, id, f); s.gains.year += d; m.sharesStart += d; return d; };
+    if (m.crisis) s.firms.forEach((f) => { if (f.state !== 'gone') gain(f.id, Math.max(0.05, 1 + m.stockShock * sectorOf(f).shock)); });
+    s.firms.forEach((f0, slot) => {
+      let f = f0;
+      const k0 = 16 * slot;
+      if (f.state === 'gone') {
+        if (s.year < f.relist) return;
+        f = s.firms[slot] = newFirm(s, slot, f.sector);
+        if (inv) log(s, T.log.listed(f.name, sectorOf(f).name), 'info');
+      }
+      const S = sectorOf(f), held = () => s.shares[f.id] && s.shares[f.id].value >= 1;
+      // исход беды: банкротство (позиция — продажа за 0) или отскок
+      if (f.state === 'trouble' && f.left <= 0) {
+        if (firmRand(s, k0 + 2) < FC.bust.chance + (f.debt === 'high' ? FC.bust.high : 0)) {
+          st.firmBusts++;
+          if (!f.signalled) st.bustNoSignal++;
+          const p = s.shares[f.id];
+          if (p) {
+            const lost = p.value;
+            realize(s, -p.cost, p.held);
+            s.gains.year -= lost; m.sharesStart -= lost;
+            delete s.shares[f.id];
+            if (lost >= 1) { st.bustsHeld++; st.sharesLost += lost / PI; news.push({ kind: 'bust', id: f.id, name: f.name, lost }); }
+          }
+          f.state = 'gone'; f.relist = s.year + pickInt(FC.relist, firmRand(s, k0 + 8)); f.ret = null;
+          if (inv) log(s, T.log.bust(f.name), 'bad');
+          return;
+        }
+        const b = pickIn(FC.bust.bounce, firmRand(s, k0 + 12));
+        gain(f.id, 1 + b);
+        f.state = 'ok'; f.left = 0;
+        if (inv) log(s, T.log.bounce(f.name, b), 'good');
+        return;
+      }
+      // новая беда у здоровой компании: шанс от долга, качества и режима
+      if (f.state === 'ok') {
+        const B = FC.trouble;
+        const chance = B.base * B.debt[f.debt] * (B.qualityTop - f.quality) * (entered ? B.entry : bad ? B.bad : 1);
+        if (firmRand(s, k0) < chance) { f.state = 'trouble'; f.left = pickInt(B.years, firmRand(s, k0 + 1)); st.firmTroubles++; }
+      }
+      // сигнал: у беды — каждый её год, у здоровой — ложная тревога; текст из одного списка, просадка сразу
+      let fake = false;
+      if (f.state === 'trouble') f.left--;
+      else if (firmRand(s, k0 + 5) < FC.signal.falseChance * (bad ? FC.signal.falseBad : 1)) fake = true;
+      else return;
+      const text = T.signals[Math.floor(firmRand(s, k0 + 6) * T.signals.length)];
+      const dip = pickIn(fake ? FC.signal.falseDip : FC.signal.dip, firmRand(s, k0 + 7));
+      f.signal = { year: s.year, text, fake, dip };
+      if (!fake) f.signalled = true;
+      st.firmSignals++; if (fake) st.firmFalse++;
+      const had = held();
+      gain(f.id, 1 - dip);
+      if (had && s.shares[f.id]) { st.signalsHeld++; news.push({ kind: 'signal', id: f.id, name: f.name, text, dip, value: s.shares[f.id].value }); }
+      if (inv) log(s, T.log.signal(f.name, text), 'warn');
+    });
   }
 
   // Начало года, после экономики года: срочные вклады с вышедшим сроком продлеваются по новой ставке
@@ -1789,6 +1978,30 @@
       const u = abroadSell(s, a); s.cash += a;
       return ok(D.BROKER_TEXT.sold(a, u) + declNote(s, mk));
     },
+    // акции компании (уровень «Инвестор», страна с компаниями): покупка на сумму из наличных, продажа на сумму, которую нужно
+    // получить (не больше позиции); без комиссий, продажа — не паника, налог — по правилу продажи
+    buyShares(s, a, id) {
+      const T = D.FIRM_TEXT;
+      if (!s.firms) return fail(T.noCountry);
+      const f = listedFirm(s, id);
+      if (!f) return fail(T.notListed);
+      a = Math.min(round(a), s.cash);
+      if (!(a > 0)) return fail('Нет свободных наличных');
+      s.cash -= a; putTo(s, 'shares', a, f.id);
+      return ok(T.bought(f.name, a));
+    },
+    sellShares(s, a, id) {
+      const T = D.FIRM_TEXT;
+      if (!s.firms) return fail(T.noCountry);
+      const f = listedFirm(s, id);
+      if (!f) return fail(T.notListed);
+      const p = s.shares[f.id];
+      a = Math.min(round(a), p ? p.value : 0);
+      if (!(a > 0)) return fail(T.noPosition);
+      const mk = taxMark(s);
+      takeFrom(s, 'shares', a, f.id); s.cash += a;
+      return ok(T.sold(f.name, a) + taxNote(s, mk));
+    },
     // фонд ликвидности (уровень «Вкладчик»): положить и забрать без потерь
     buyFund(s, a) {
       a = Math.min(round(a), s.cash);
@@ -1983,9 +2196,10 @@
     return r;
   }
   // Переводы хода, которые повторяет «Как в прошлом году»
-  const PLAN_MOVES = ['payCard', 'deposit', 'buyFund', 'openTerm', 'buyBond', 'buyFx', 'buyStocks', 'buyAbroad'];
-  // Подпись перевода: строка или функция от аргументов после суммы
-  const moveLabel = (map, m) => (typeof map[m.act] === 'function' ? map[m.act](...(m.opt || [])) : map[m.act]);
+  const PLAN_MOVES = ['payCard', 'deposit', 'buyFund', 'openTerm', 'buyBond', 'buyFx', 'buyStocks', 'buyShares', 'buyAbroad'];
+  // Подпись перевода: строка или функция от аргументов после суммы (у акций компании — название и отрасль по id)
+  const moveLabel = (map, m, s) => (typeof map[m.act] === 'function'
+    ? map[m.act](...(m.act === 'buyShares' ? [firmTitle(s, (m.opt || [])[0])] : (m.opt || []))) : map[m.act]);
   // «Как в прошлом году»: переводы прошлого хода в том же порядке, каждый — та же доля от текущих наличных.
   // Невозможный перевод пропускается; раз за ход; без случайных чисел.
   function repeatMoves(s) {
@@ -1996,7 +2210,7 @@
     s.lastPlan.forEach((m) => {
       const cash0 = s.cash;
       const r = act(s, m.act, round(m.share * s.cash), ...(m.opt || []));
-      if (r.ok) done.push(`${moveLabel(T.moveDone, m)} ${money(cash0 - s.cash)}`);
+      if (r.ok) done.push(`${moveLabel(T.moveDone, m, s)} ${money(cash0 - s.cash)}`);
     });
     if (!done.length) return fail(T.repeatNothing);
     s.plan.repeated = true;
@@ -2105,6 +2319,8 @@
     rep.depInt = depInt; rep.stockGain = stockGain; rep.homeGain = homeGain;
     // итог акций года с кризисным обвалом — для строки итогов года
     rep.stockTotal = stockTotalOf(m);
+    // компании местного рынка: доходность года и дивиденды наличными (поток firmRand, основной RNG не трогается)
+    firmsYear(s, m, rep);
     // зарубежный индекс: доходность мирового рынка в $ и дивиденды (отдельный поток, основной RNG не трогается)
     const av0 = abroadValue(s), rate0 = s.fx ? s.fx.rate : 1;
     worldYear(s);
@@ -2191,6 +2407,37 @@
       startYear(s);
     }
     return rep;
+  }
+
+  // Шаг 5 года в стране с компаниями (сразу после индекса): реальная доходность компании = реальная доходность индекса года
+  // + наклон отрасли в режиме + шум (firmRandn) + поправка беды + у девелопера доля отклонения реального роста жилья от среднего
+  // режима; номинал — с инфляцией года, падение не больше 60%. Дивиденды (без беды) — наличными, в доход для налога и прибыль
+  // за год; цена — итог минус дивиденды (ret — для экрана и ботов). Шум бросается у каждой компании, даже без позиций.
+  function firmsYear(s, m, rep) {
+    rep.sharesGain = 0; rep.sharesDiv = 0;
+    if (!s.firms) return;
+    const R = regimeParams(countryOf(s), m.regime), PI = s.priceIndex;
+    const realIdx = (1 + m.stockReturn) / (1 + m.inflation) - 1;
+    const houseX = (1 + m.houseGrowth) / (1 + m.inflation) - 1 - R.houseReal;
+    let gain = 0, divs = 0;
+    s.firms.forEach((f) => {
+      if (f.state === 'gone') return;
+      const S = sectorOf(f), trouble = f.state === 'trouble';
+      const real = realIdx + (S.tilt[m.regime] || 0) + S.noise * firmRandn(s, 16 * f.slot + 3) +
+        (trouble ? FC.trouble.penalty : 0) + (S.house ? S.house * houseX : 0);
+      const total = Math.max(-0.6, (1 + m.inflation) * (1 + real) - 1);
+      const div = trouble ? 0 : S.div;
+      f.ret = total - div;
+      const p = s.shares[f.id];
+      if (!p) return;
+      const d = round(div * p.value);
+      gain += sharesMove(s, f.id, 1 + f.ret);
+      if (d > 0) { s.cash += d; divs += d; if (s.tax) s.tax.income += d; }
+    });
+    s.gains.year += gain + divs;
+    s.stats.sharesDiv += divs / PI;
+    // строка итогов года — всё изменение стоимости за год: начало года (firmsStart) и доходность шага 5
+    rep.sharesGain = gain + (m.sharesStart || 0); rep.sharesDiv = divs;
   }
 
   // Шаг 5 года в стране с брокером (до дрейфа курса): реальная доходность мирового рынка в $ — без средней в год кризиса,
@@ -2372,7 +2619,7 @@
     // замороженное навсегда у брокера в итоге партии — 0 (capital-controls); временно замороженное — по рынку
     const lostV = abroadLost(s);
     // финансовые позиции без квартиры: облигации — по текущей стоимости, валюта — по курсу продажи
-    const liquid = s.cash + s.fund + s.deposit + lotsValue(s.terms) + lotsValue(s.bonds) + fxValue(s) + s.stocks + abroadValue(s) - lostV - totalDebt(s);
+    const liquid = s.cash + s.fund + s.deposit + lotsValue(s.terms) + lotsValue(s.bonds) + fxValue(s) + s.stocks + sharesValue(s) + abroadValue(s) - lostV - totalDebt(s);
     const pens = pension(s);
     const passive = C.safeWithdrawal * Math.max(0, liquid);
     const coverage = (pens + passive) / need;
@@ -2453,6 +2700,16 @@
       abroad.frozen = { frozen: st.frozenTemp + st.frozenLost, unfrozen: st.unfrozen, lost: lostV / PI, isolations: st.isolations, freezes: st.freezes };
       if (st.freezes > 0) lessons.push(D.BROKER_TEXT.freezeLesson(abroad.frozen));
     }
+    // урок об акциях компаний — если игрок их покупал (после уроков брокера и заморозки, перед облигациями)
+    let shares = null;
+    if (s.firms) {
+      const st = s.stats;
+      shares = { bought: st.sharesBought, sold: st.sharesSold, left: sharesValue(s) / PI, value: sharesValue(s), div: st.sharesDiv,
+        busts: st.bustsHeld, lost: st.sharesLost, signals: st.signalsHeld, sales: st.signalSales, salesFalse: st.signalSalesFalse, realStock: st.realStock,
+        market: { troubles: st.firmTroubles, busts: st.firmBusts, signals: st.firmSignals, fake: st.firmFalse, noSignal: st.bustNoSignal },
+        lesson: st.sharesBought > 0 };
+      if (shares.lesson) lessons.push(D.FIRM_TEXT.lesson(shares));
+    }
     // урок об облигациях и срочных вкладах — если они открывались (после урока о валюте, перед уплаченными процентами)
     const st0 = s.stats;
     const fixed = { coupons: st0.couponsGot, bondSold: st0.bondSold, termInterest: st0.termInterest, termLost: st0.termLost, bought: st0.fixedBought,
@@ -2489,6 +2746,7 @@
       ...(parents ? { parents } : {}),
       ...(s.fx ? { fx: { rate: s.fx.rate, rateX: s.fx.rate / s.stats.fxRate0, jumps: s.stats.fxJumps, value: fxValue(s), lesson: !!fx } } : {}),
       ...(abroad ? { abroad } : {}),
+      ...(shares ? { shares } : {}),
       fixed,
       ...(taxes ? { taxes } : {}),
       score: round(Math.max(0, nwReal) / 10000 + avgHappy * 10),
@@ -2704,11 +2962,18 @@
           locks: { buyAbroad: brokerOpen(s) ? null : BT.closed[brokerWhy(s)], sellAbroad: abroadValue(s) > 0 && !(abroadFree(s) > 0) ? BT.allFrozen : null } };
       },
       home: () => ({ value: s.home.value, cost: s.home.bought, note: T.notes.home }),
+      // акции компаний — одна строка: сумма позиций, число позиций и сигналы этого года по своим (без позиций — число компаний)
+      shares: () => {
+        const ids = Object.keys(s.shares);
+        const warn = ids.filter((id) => { const f = firmById(s, id); return f && f.signal && f.signal.year === s.year; }).length;
+        return { value: sharesValue(s), cost: sharesCost(s), note: D.FIRM_TEXT.note(ids.length, warn, s.firms.filter((f) => f.state !== 'gone').length) };
+      },
     };
     const rows = {};
     Object.keys(D.INSTRUMENTS).forEach((id) => {
       const I = D.INSTRUMENTS[id];
-      if (I.level > lvl || (I.when === 'home' && !s.home) || (I.when === 'fx' && !s.fx) || (I.when === 'abroad' && !s.abroad) || !pos[id]) return;
+      if (I.level > lvl || (I.when === 'home' && !s.home) || (I.when === 'fx' && !s.fx) || (I.when === 'abroad' && !s.abroad) ||
+        (I.when === 'firms' && !s.firms) || !pos[id]) return;
       const p = pos[id]();
       const gain = p.cost == null ? null : p.value - p.cost;
       const row = { id, name: I.name, icon: I.icon, term: I.term, note: p.note, value: p.value, cost: p.cost, gain, actions: acts(I.actions) };
@@ -2732,7 +2997,7 @@
       list.forEach((r) => { if (r.gain != null) gainAll += r.gain; });
       return { id: g.id, name: g.name, total: list.reduce((a, r) => a + r.value, 0), rows: list };
     });
-    const moves = s.lastPlan.map((x) => ({ act: x.act, share: x.share, label: moveLabel(T.moves, x) }));
+    const moves = s.lastPlan.map((x) => ({ act: x.act, share: x.share, label: moveLabel(T.moves, x, s) }));
     // карточка «Капитал и портфель»: доли групп от активов, «Работает» (активы без наличных), «Лежит без дела» (наличные)
     const shares = {};
     groups.forEach((g) => { if (g.id !== 'debt') shares[g.id] = total > 0 ? g.total / total : 0; });
@@ -2779,6 +3044,11 @@
     ];
     s.terms.forEach((l) => parts.push([l.value, l.rate]));
     s.bonds.forEach((b) => parts.push([b.value, b.value > 0 ? b.coupon * b.face / b.value : 0]));
+    // акции компаний: ожидание индекса режима плюс наклон отрасли (дивиденды — часть этой доходности)
+    if (R) Object.keys(s.shares).forEach((id) => {
+      const f = firmById(s, id);
+      parts.push([s.shares[id].value, (1 + inf) * (1 + R.stockReal + (f ? sectorOf(f).tilt[m.regime] || 0 : 0)) - 1]);
+    });
     const total = assets(s);
     if (!(total > 0)) return { rate: 0, inflation: inf, beats: false, empty: true };
     const rate = parts.reduce((a, p) => a + p[0] * p[1], 0) / total;
@@ -2967,6 +3237,39 @@
       live,
     };
   }
+  // Подшаг «Акции компаний» окна «Портфель» (чтение, состояние и RNG не трогаются): компании на рынке по порядку отраслей —
+  // название, отрасль, рост цены за прошлый год, дивидендная доходность, сигнал (виден show лет, без признака беды),
+  // позиция и прибыль, кнопки «купить» / «продать» (сумма — из поля окна); пустое место — год выхода новой компании.
+  // Скрытые долг и качество не отдаются. null в стране без компаний.
+  function sharesView(s) {
+    if (!s.firms) return null;
+    const T = D.FIRM_TEXT, W = T.step, live = s.phase === 'live';
+    const open = !live && !s.over && s.phase === 'plan' && !s.pending.some(isNews) && levelOf(s) >= 3;
+    const rows = s.firms.map((f) => {
+      const S = sectorOf(f);
+      if (f.state === 'gone') {
+        const age = s.age + (f.relist - s.year);
+        return { slot: f.slot, id: null, gone: true, sector: S.name, text: W.gone(S.name, age), relistAge: age, actions: [] };
+      }
+      const sig = f.signal && s.year - f.signal.year < FC.signal.show ? f.signal : null;
+      const sigAge = sig ? s.age - (s.year - sig.year) : null;
+      const p = s.shares[f.id];
+      const div = f.state === 'trouble' ? 0 : S.div;
+      return {
+        slot: f.slot, id: f.id, gone: false, name: f.name, sector: S.name, sectorText: T.sector(S.name), title: T.title(f.name, S.name),
+        ret: f.ret, retText: W.ret(f.ret), div, divText: W.div(div),
+        signal: sig ? { text: sig.text, year: sig.year, age: sigAge, now: sig.year === s.year, label: W.signal(sig.text, sigAge) } : null,
+        position: p ? { value: p.value, cost: p.cost, gain: p.value - p.cost } : null,
+        actions: open ? [{ act: 'buyShares', id: f.id, label: W.buy, hint: W.buyHint },
+          ...(p ? [{ act: 'sellShares', id: f.id, label: W.sell, hint: W.sellHint }] : [])] : [],
+      };
+    });
+    const ids = Object.keys(s.shares);
+    return { title: W.title, icon: W.icon, intro: W.intro, retH: W.retH, divH: W.divH, posH: W.posH, none: W.none,
+      liveText: live ? W.live : null, live, can: open, rows,
+      total: sharesValue(s), cost: sharesCost(s), count: ids.length,
+      warn: rows.filter((r) => r.position && r.signal && r.signal.now).length };
+  }
   // Ставки фонда и облигаций для панели «Экономика»: null ниже «Вкладчика»
   function ratesView(s) {
     if (levelOf(s) < 2 || !s.macro || !s.macro.bondYields) return null;
@@ -3035,7 +3338,9 @@
   }
 
   const Engine = {
-    newGame, portfolio, fxView, fxValue, dealView, ratesView, economyView, cushion, liquidity, brokerNews,
+    newGame, portfolio, fxView, fxValue, dealView, sharesView, sharesValue,
+    // компании (проверки в Node): поток компаний, начало года и шаг 5 для компаний (меняют состояние, интерфейс их не вызывает)
+    firmRand, firmRandn, firmsStart, firmsYear, ratesView, economyView, cushion, liquidity, brokerNews,
     // экран-пульт (чтение): плитки и окна крупных решений, уровни жизни с ценой, ожидаемая инфляция года
     decisions, decisionView, lifestyles, expectedInflation: (s) => expectedMacro(s).inf,
     // фиксированный доход (проверки в Node): доходность остатка срока, цена выпуска, ставки года;
