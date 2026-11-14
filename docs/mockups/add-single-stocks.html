@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Макет: акции отдельных компаний на «Инвесторе» — Сорок лет</title>
+<!-- Макет change add-single-stocks (по образцу add-isolation-regime.html). Окно «Портфель» — на настоящих стилях игры
+     (css/style.css). Основной экран не растёт: новое — строка «Акции компаний» в группе «Рост» окна «Портфель», подшаг со
+     списком компаний (как подшаг облигаций), новость года «Тревожные новости» и две строки итогов года.
+     Строка компании — две линии текста: название и отрасль; «за год · дивиденды · сигнал». Подшаг с шестью компаниями
+     помещается в окно 1280×640 без прокрутки страницы (окно прокручивается внутри, если нужно).
+     Партия: Хроническая, «Инвестор», «Выпускник», 38 лет, «Стагфляция». Кнопка «линия экрана» — граница 1280×640. -->
+<link rel="stylesheet" href="../../css/style.css">
+<style>
+  body { min-height: 640px; position: relative; }
+  .mock-grid { display: grid; grid-template-columns: 290px minmax(0, 1fr) 290px; gap: 16px; padding: 16px 24px; max-width: 1280px; margin: 0 auto; }
+  .mock-note { font-size: 13px; color: var(--muted); }
+  .mock-note h1 { font-size: 17px; color: var(--ink); margin: 0 0 6px; }
+  .mock-note .btn { margin: 4px 4px 0 0; }
+  .pf-row.new { background: #fbf6e8; }
+  .toast-m { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 9px 14px; border-radius: 10px; font-size: 13px; display: none; z-index: 40; max-width: 90vw; }
+  .toast-m.on { display: block; }
+  .fold { position: absolute; left: 0; right: 0; top: 640px; border-top: 2px dashed var(--red); pointer-events: none; display: none; z-index: 50; }
+  .fold span { position: absolute; right: 8px; top: -18px; font-size: 11px; color: var(--red); background: var(--bg); padding: 0 4px; }
+  body.show-fold .fold { display: block; }
+  .mock-bar { position: fixed; right: 10px; bottom: 10px; display: flex; gap: 6px; z-index: 60; }
+</style>
+</head>
+<body>
+<div class="mock-grid">
+  <div class="mock-note">
+    <h1>Акции компаний на «Инвесторе»</h1>
+    Основной экран не меняется. Окна:
+    <div><button class="btn" data-open="pf">Портфель</button><button class="btn" data-open="sh">Акции компаний</button><button class="btn" data-open="news">Тревожные новости</button><button class="btn" data-open="rep">Итоги года</button></div>
+  </div>
+  <div></div><div></div>
+</div>
+
+<div class="modal hidden" id="pf"><div class="modal-card wide">
+  <h2>💼 Портфель</h2>
+  <div class="sub">Наличных: 640 тыс ₽ · сумма из поля идёт в выбранную кнопку</div>
+  <div class="pf-groups"><div class="pf-group"><div class="pf-ghead"><span>Рост</span><b>4,6 млн ₽</b></div>
+    <div class="pf-rows">
+      <div class="pf-row"><span class="pf-name">📈 Индекс акций <small>индекс</small> <button class="q">?</button></span><span class="pf-val">2,1 млн ₽</span><span class="pf-gain">+0,4 млн</span><span class="pf-acts"><button class="mini">купить</button><button class="mini">продать</button></span></div>
+      <div class="pf-row new"><span class="pf-name">🏢 Акции компаний <small>3 поз. · ⚠ 1</small> <button class="q" title="Акции отдельных компаний">?</button></span><span class="pf-val">1,2 млн ₽</span><span class="pf-gain">−0,1 млн</span><span class="pf-acts"><button class="mini" data-open="sh">открыть</button></span></div>
+      <div class="pf-row"><span class="pf-name">🌍 Зарубежный индекс <small>4 100 $ · комиссия 3%</small> <button class="q">?</button></span><span class="pf-val">1,3 млн ₽</span><span class="pf-gain">+0,3 млн</span><span class="pf-acts"><button class="mini">купить</button><button class="mini">продать</button></span></div>
+    </div></div></div>
+  <button class="btn btn-primary btn-big" data-close>Готово</button>
+</div></div>
+
+<div class="modal hidden" id="sh"><div class="modal-card wide">
+  <div class="pf-sticky">
+    <div class="pf-title-row"><h2>💼 Портфель</h2><button class="x" data-close>×</button></div>
+    <div class="pf-field"><input placeholder="Сумма, ₽" value="100000"><div class="chips"><button class="chip">25%</button><button class="chip">50%</button><button class="chip">все наличные</button><button class="chip">до подушки</button></div></div>
+  </div>
+  <button class="btn pf-back" data-open="pf">← К портфелю</button>
+  <h3 class="deal-h">🏢 Акции компаний <button class="q">?</button> <small>рост за год · дивиденды <button class="q" title="Дивиденды">?</button></small></h3>
+  <p class="sub">Цена одной компании скачет сильнее индекса, при банкротстве акции обнуляются.</p>
+  <div class="pf-rows share-rows">
+    <div class="pf-row share-row"><span class="pf-name share-name"><b>«Кряжевой ГОК»</b> <small>сырьё</small><span class="share-line">+18% за год · дивиденды 6%</span></span><span class="pf-val">520 тыс ₽</span><span class="pf-gain">+70 тыс</span><span class="pf-acts"><button class="mini" data-toast="Куплено акций «Кряжевой ГОК»: 100 тыс ₽">купить</button><button class="mini">продать</button></span></div>
+    <div class="pf-row share-row"><span class="pf-name share-name"><b>«Медногрош-Банк»</b> <small>банк</small><span class="share-line">−12% за год · дивиденды нет<span class="share-sig">⚠ Аудитор отказался подписать отчёт · в 38 лет <button class="q" title="Тревожные сигналы">?</button></span></span></span><span class="pf-val">310 тыс ₽</span><span class="pf-gain">−190 тыс</span><span class="pf-acts"><button class="mini">купить</button><button class="mini">продать</button></span></div>
+    <div class="pf-row share-row"><span class="pf-name share-name"><b>«Кодоград»</b> <small>IT</small><span class="share-line">+31% за год · дивиденды нет</span></span><span class="pf-val">—</span><span class="pf-gain"></span><span class="pf-acts"><button class="mini">купить</button></span></div>
+    <div class="pf-row share-row"><span class="pf-name share-name"><b>«Сумкин и Ко»</b> <small>ритейл</small><span class="share-line">+4% за год · дивиденды 4%<span class="share-sig">⚠ Директор продал крупный пакет акций · в 37 лет</span></span></span><span class="pf-val">370 тыс ₽</span><span class="pf-gain">+20 тыс</span><span class="pf-acts"><button class="mini">купить</button><button class="mini">продать</button></span></div>
+    <div class="pf-row share-row pf-empty"><span class="pf-name">Девелопер: новая компания выйдет в 40 лет</span></div>
+    <div class="pf-row share-row"><span class="pf-name share-name"><b>«Ровный Ток»</b> <small>энергетика</small><span class="share-line">+2% за год · дивиденды 7%</span></span><span class="pf-val">—</span><span class="pf-gain"></span><span class="pf-acts"><button class="mini">купить</button></span></div>
+  </div>
+</div></div>
+
+<div class="modal hidden" id="news"><div class="modal-card">
+  <div class="ev-age">Тебе 38 · новости года</div>
+  <h2>⚠️ Тревожные новости</h2>
+  <p>Новости о компаниях из твоего портфеля: «Медногрош-Банк»: аудитор отказался подписать отчёт. Акции подешевели на 24% и стоят 310 тыс ₽.</p>
+  <div class="choices"><button class="btn" data-close>Продать акции с тревожными новостями</button><button class="btn" data-close>Держать</button></div>
+</div></div>
+
+<div class="modal hidden" id="rep"><div class="modal-card">
+  <h2>Итоги года</h2>
+  <div class="rows">
+    <div class="row inc"><span class="row-label">Акции за год (+9,1%)</span><span class="row-value">+190 тыс ₽</span></div>
+    <div class="row inc pf-row new"><span class="row-label">Акции компаний</span><span class="row-value">+64 тыс ₽</span></div>
+    <div class="row inc pf-row new"><span class="row-label">Дивиденды компаний</span><span class="row-value">+41 тыс ₽</span></div>
+    <div class="row exp"><span class="row-label">Налог на доход от вложений (5%)<br><small>с процентов, купонов и дивидендов 9 тыс ₽</small></span><span class="row-value">−9 тыс ₽</span></div>
+  </div>
+  <button class="btn btn-primary btn-big" data-close>Следующий год</button>
+</div></div>
+
+<div class="toast-m" id="toast"></div>
+<div class="fold"><span>конец экрана 1280×640 (полезная высота 1280×720)</span></div>
+<div class="mock-bar"><button class="btn" id="fold">линия экрана</button></div>
+<script>
+  const $ = (s) => document.querySelector(s);
+  const close = () => document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if (t.dataset.open) { close(); $('#' + t.dataset.open).classList.remove('hidden'); }
+    if (t.hasAttribute('data-close') || t.classList.contains('modal')) close();
+    if (t.dataset.toast && !t.disabled) { const x = $('#toast'); x.textContent = t.dataset.toast; x.classList.add('on'); setTimeout(() => x.classList.remove('on'), 2600); }
+    if (t.id === 'fold') document.body.classList.toggle('show-fold');
+  });
+  if (location.hash.slice(1) && $('#' + location.hash.slice(1).replace('-fold', ''))) $('#' + location.hash.slice(1).replace('-fold', '')).classList.remove('hidden');
+  if (location.hash.includes('fold')) document.body.classList.add('show-fold');
+</script>
+</body>
+</html>
