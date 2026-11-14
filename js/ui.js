@@ -3,11 +3,11 @@
   'use strict';
   const E = window.Engine, D = window.GameData;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v16';
+  const SAVE_KEY = 'forty-years-save-v17';
   // Состояние интерфейса рядом с сохранением: открытое окно события или крупного уведомления, уведомления года (для журнала).
   // Окно «Портфель» с подшагом сделки, окна решений, «Экономики», советов и журнала сюда не пишутся: после перезагрузки их нет.
-  const UI_KEY = 'forty-years-ui-v16';
-  const PT = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT, DT = D.DECISION_TEXT, ET = D.ECONOMY_TEXT, ST = D.SCREEN_TEXT;
+  const UI_KEY = 'forty-years-ui-v17';
+  const PT = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT, BT = D.BROKER_TEXT, DT = D.DECISION_TEXT, ET = D.ECONOMY_TEXT, ST = D.SCREEN_TEXT;
   const T = D.TIMELINE_TEXT, MONTHS = D.MONTHS;
 
   let S = null;
@@ -39,7 +39,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 16 ? s : null;
+      return s && s.version === 17 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -211,7 +211,7 @@
         <div class="sub cap-gains">${PT.year} ${gainText(p.gainYear)} · ${PT.all} ${gainText(p.gainAll)} ${q('cost')}</div>
         <div class="cap-bar">${bar}</div>
         <div class="cap-legend">
-          <span><i class="dot cap-work"></i>${PT.working}</span><b>${money(p.working)}</b>
+          <span class="cap-work-l"><i class="dot cap-work"></i>${PT.working}${p.frozen >= 1 ? `<small class="cap-frozen" title="${esc(BT.cardFrozenHint(p.frozen))}">${esc(BT.cardFrozen(p.frozen))}</small>${q('freeze')}` : ''}</span><b>${money(p.working)}</b>
           <span><i class="dot cap-hand"></i>${PT.idle}</span><b>${money(p.cashIdle)}</b>
           <span><i class="dot cap-debt"></i>${PT.debtRow}</span><b class="${p.debt > 0 ? 'neg' : ''}">${p.debt > 0 ? money(-p.debt) : money(0)}</b>
         </div>
@@ -353,13 +353,18 @@
   function portfolioList(p) {
     const moves = p.repeat.moves;
     const repTitle = p.repeat.used ? PT.repeatUsed : moves.length ? PT.repeatHint + ': ' + moves.map((x) => `${x.label} ${pct(x.share, 0)}`).join(', ') : PT.repeatNone;
-    const btn = (a) => `<button class="mini" data-modal="pfAct" data-a="${a.act}"${a.id != null ? ` data-id="${a.id}"` : ''}${PT.hints[a.act] ? ` title="${esc(PT.hints[a.act])}"` : ''}>${esc(a.label)}</button>`;
+    // locks — причины неактивных кнопок от движка (закрытые переводы, всё заморожено): кнопка неактивна, причина — в подсказке
+    const btn = (a, locks) => {
+      const lock = locks && locks[a.act];
+      const title = lock || PT.hints[a.act];
+      return `<button class="mini" data-modal="pfAct" data-a="${a.act}"${a.id != null ? ` data-id="${a.id}"` : ''}${lock ? ' disabled' : ''}${title ? ` title="${esc(title)}"` : ''}>${esc(a.label)}</button>`;
+    };
     const line = (r) => r.empty ? `<div class="pf-row pf-empty"><span class="pf-name">${esc(r.name)}</span></div>` : `
           <div class="pf-row${r.value < 0 ? ' debt' : ''}">
             <span class="pf-name">${r.icon} ${esc(r.name)}${r.note ? ` <small>${esc(r.note)}</small>` : ''}${r.term ? ' ' + q(r.term) : ''}</span>
             <span class="pf-val">${money(r.value)}</span>
             <span class="pf-gain">${r.gain != null ? gainText(r.gain) : ''}</span>
-            ${r.actions.length ? `<span class="pf-acts">${r.actions.map(btn).join('')}</span>` : ''}
+            ${r.actions.length ? `<span class="pf-acts">${r.actions.map((a) => btn(a, r.locks)).join('')}</span>` : ''}
           </div>`;
     const groups = p.groups.map((g) => `
         <div class="pf-group">
@@ -921,7 +926,7 @@
           <p>${esc(f.grade.text)}</p>
         </div>
         <div class="final-stats">
-          <div class="stat"><span>Капитал</span><b>${money(f.netWorth)}</b><small>в ценах старта: ${money(f.netWorthReal)}</small></div>
+          <div class="stat"><span>Капитал</span><b>${money(f.netWorth)}</b><small>в ценах старта: ${money(f.netWorthReal)}${f.frozenLost >= 1 ? `; ${esc(BT.frozenFinal(f.frozenLost))} ${q('freeze')}` : ''}</small></div>
           <div class="stat"><span>Покрытие расходов на пенсии</span><b class="${cov >= 100 ? 'pos' : 'neg'}">${cov}%</b><small>пенсия ${mon(f.pension)}/мес + капитал ${mon(f.passive)}/мес против нужных ${mon(f.need)}/мес ${q('rule4')}</small></div>
           <div class="stat"><span>Среднее счастье</span><b>${Math.round(f.avgHappy)}</b><small>из 100</small></div>
           <div class="stat"><span>Очки</span><b>${f.score.toLocaleString('ru-RU')}</b><small>капитал + счастье</small></div>
