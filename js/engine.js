@@ -76,7 +76,7 @@
     const start = has(D.STARTS, opts.start) ? D.STARTS[opts.start] : D.STARTS.graduate;
     const diff = D.DIFFICULTIES.find((d) => d.id === opts.difficulty && d.available) || D.DIFFICULTIES[0];
     const s = {
-      version: 16, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
+      version: 17, seed, rng: seed, country: countryId, start: start.id, difficulty: diff.id, regime: null,
       year: 1, age: start.ages[0], startAge: start.ages[0], endAge: C.endAge, over: false,
       cash: C.startCash, deposit: 0, stocks: 0,
       // фиксированный доход («Вкладчик»): фонд ликвидности (₽), срочные вклады { id, term, rate, base, value, cost, ends, renew }
@@ -122,7 +122,10 @@
         taxPaid: 0, taxIncome: 0, taxSales: 0, taxSaved: 0, benefitGot: 0,
         // зарубежный брокер (в ценах старта): переведено, выведено, комиссии и спред, налог по декларации;
         // рост мирового индекса в реальных ₽ и в реальных $, число мировых кризисов — для урока и balance-sim
-        abroadBought: 0, abroadSold: 0, abroadFees: 0, taxDecl: 0, realAbroad: 1, worldX: 1, worldCrises: 0 },
+        abroadBought: 0, abroadSold: 0, abroadFees: 0, taxDecl: 0, realAbroad: 1, worldX: 1, worldCrises: 0,
+        // ограничения на деньги за рубежом (add-isolation-regime): входов в изоляцию, заморозок с непустой позицией;
+        // заморожено временно и навсегда, разморожено — в ценах старта (по стоимости вывода в момент события)
+        isolations: 0, freezes: 0, frozenTemp: 0, frozenLost: 0, unfrozen: 0 },
       twin: 0, history: [], log: [], final: null,
     };
     const K = countryOf(s);
@@ -132,7 +135,8 @@
     if (K.fx) s.fx = { rate: C.fx.startRate, dev: 0, units: 0, last: null };
     // брокер — только в стране с валютой и блоком broker; мировой рынок — из отдельного потока (worldRand)
     if (K.fx && K.broker) {
-      s.abroad = { usd: 0 };
+      // usd — свободные доллары; temp — временно заморожены до начала года until; lost — заморожены навсегда (capital-controls)
+      s.abroad = { usd: 0, temp: 0, lost: 0, until: 0 };
       s.world = { last: null, crisis: false, rebound: 0, lastCrisis: -10 };
     }
     // домохозяйство и статистика детей — только в полной семье; в «Обычной» форма как в v1, кроме детей-объектов
@@ -193,7 +197,19 @@
   const fxValue = (s) => (s.fx ? round(s.fx.units * fxBid(s)) : 0);
   // Зарубежный индекс: комиссия перевода страны; стоимость — сумма вывода всего (курс продажи и комиссия обратного перевода вычтены)
   const brokerFee = (s) => countryOf(s).broker.fee;
-  const abroadValue = (s) => (s.abroad ? round(s.abroad.usd * fxBid(s) * (1 - brokerFee(s))) : 0);
+  // Доллары позиции: свободные + временно замороженные + замороженные навсегда (capital-controls)
+  const abroadUsd = (A) => A.usd + A.temp + A.lost;
+  const usdValue = (s, usd) => round(usd * fxBid(s) * (1 - brokerFee(s)));
+  // стоимость всей позиции (капитал, прибыль, переоценка), свободной части (продажа, нехватка) и замороженного навсегда (финал)
+  const abroadValue = (s) => (s.abroad ? usdValue(s, abroadUsd(s.abroad)) : 0);
+  const abroadFree = (s) => (s.abroad ? usdValue(s, s.abroad.usd) : 0);
+  const abroadLost = (s) => (s.abroad ? usdValue(s, s.abroad.lost) : 0);
+  // Все части позиции меняются рынком одинаково (обвал, доходность, дивиденды замороженной части)
+  function scaleAbroad(A, f) { A.usd *= f; A.temp *= f; A.lost *= f; }
+  // Переводы к брокеру открыты: режим не входит в закрытые режимы страны (изоляция, валютный контроль)
+  const brokerOpen = (s) => !(countryOf(s).broker.closed || []).includes(s.regime && s.regime.id);
+  // Причина закрытия ('isolation' | 'control') — для текстов и словаря
+  const brokerWhy = (s) => countryOf(s).broker.why || 'isolation';
   // Срочные вклады и облигации — списки лотов: сумма стоимостей и цен покупки
   const lotsValue = (list) => list.reduce((a, l) => a + l.value, 0);
   const lotsCost = (list) => list.reduce((a, l) => a + l.cost, 0);
@@ -527,25 +543,28 @@
     s.stats.abroadFees += (fee + spread) / s.priceIndex;
     return { usd, fee, spread };
   }
-  // Вывод rub рублей (не больше стоимости позиции): долларов — rub / (курс продажи · (1 − комиссия)); цена покупки — на ту же
-  // долю долларов. Прибыль в рублях (выручка − цена покупки проданной доли) — в декларацию года. Возвращает проданные доллары.
+  // Вывод rub рублей (не больше свободной стоимости): долларов — rub / (курс продажи · (1 − комиссия)), только свободные;
+  // цена покупки — на долю проданных долларов от всех долларов позиции (средняя цена одна на всю позицию).
+  // Прибыль в рублях (выручка − цена покупки проданной доли) — в декларацию года. Возвращает проданные доллары.
   function abroadSell(s, rub) {
     const A = s.abroad;
     const u = Math.min(A.usd, rub / (fxBid(s) * (1 - brokerFee(s))));
-    const share = A.usd > 0 ? u / A.usd : 0;
+    const all = abroadUsd(A);
+    const share = all > 0 ? u / all : 0;
     const c0 = s.cost.abroad;
     s.cost.abroad *= 1 - share;
     A.usd -= u;
-    if (abroadValue(s) < 1) { A.usd = 0; s.cost.abroad = 0; }   // остаток от округления — позиции нет
+    if (abroadFree(s) < 1) A.usd = 0;                       // остаток от округления — свободной части нет
+    if (abroadValue(s) < 1) { A.usd = 0; s.cost.abroad = 0; }   // и замороженной нет — позиции нет
     s.stats.abroadSold += rub / s.priceIndex;
     s.stats.abroadFees += Math.max(0, u * s.fx.rate - rub) / s.priceIndex;
     if (s.tax) s.tax.abroad += rub - (c0 - s.cost.abroad);
     return u;
   }
   // Нехватка (тяжёлый удар, лента, доля при разводе) из зарубежного индекса: продать не больше чем на rest рублей, запись в журнал.
-  // Возвращает, сколько рублей получено. Без брокера — 0.
+  // Только свободная часть: замороженное в покрытии не участвует. Возвращает, сколько рублей получено. Без брокера — 0.
   function fromAbroad(s, rest) {
-    const x = Math.min(abroadValue(s), rest);
+    const x = Math.min(abroadFree(s), rest);
     if (!(x > 0)) return 0;
     abroadSell(s, x);
     log(s, D.BROKER_TEXT.shortLog(x), 'warn');
@@ -1091,7 +1110,8 @@
         }
         if ((k === 'fx' && !s.fx) || (k === 'abroad' && !s.abroad)) return;
         if (!posKey(s, k)) throw new Error('take: ' + k);
-        const v = posValue(s, k);
+        // у брокера списывается только свободная часть (замороженное не продаётся)
+        const v = k === 'abroad' ? abroadFree(s) : posValue(s, k);
         if ((k === 'fx' || k === 'abroad') && !(Math.min(x, v) > 0)) return;
         takeFrom(s, k, Math.min(x, v));
       },
@@ -1106,11 +1126,14 @@
           s.fx.units = 0; s.cost.fx = 0; s.held.fx = null;
           return;
         }
-        // зарубежный индекс: обнуляется без декларации (без брокера — ничего)
+        // зарубежный индекс: свободная часть обнуляется без декларации (без брокера — ничего); замороженное не изымается,
+        // цена покупки остаётся на долю замороженных долларов
         if (k === 'abroad') {
           if (!s.abroad) return;
-          s.stats.abroadSold += abroadValue(s) / s.priceIndex;
-          s.abroad.usd = 0; s.cost.abroad = 0;
+          const A = s.abroad, all = abroadUsd(A);
+          s.stats.abroadSold += abroadFree(s) / s.priceIndex;
+          s.cost.abroad = all > 0 && A.temp + A.lost > 0 ? s.cost.abroad * (A.temp + A.lost) / all : 0;
+          A.usd = 0;
           return;
         }
         if (!posKey(s, k)) throw new Error('seize: ' + k);
@@ -1118,8 +1141,8 @@
         if (k === 'stocks') s.held.stocks = null;
       },
       // стоимость позиции в рублях (валютный счёт — по курсу продажи, без валюты — 0; зарубежный индекс — стоимость вывода,
-      // без брокера — 0; terms / bonds — сумма стоимостей лотов)
-      value: (k) => posValue(s, k),
+      // только свободной части, без брокера — 0; terms / bonds — сумма стоимостей лотов)
+      value: (k) => (k === 'abroad' ? abroadFree(s) : posValue(s, k)),
       // социалка страны: есть ли она; пособие при выборе варианта «Сокращения» (emp — занятость после выбора): quote — без
       // изменения состояния, benefit — назначить на этот год (вызывать до изменения зарплаты); без социалки — 0
       social: () => !!socialOf(s),
@@ -1156,6 +1179,8 @@
       // фактически списанное на родителей (всплеск, родители партнёра) — в статистику, в ценах старта
       parentSpent: (x) => { if (s.stats.parentSpent != null) s.stats.parentSpent += x / s.priceIndex; },
       moveAway: () => moveAway(s),
+      // строка о брокере для «Экономика меняется» (capital-controls); чтение
+      brokerNews: () => brokerNews(s),
       // бабушка и дедушка могут сидеть с малышом: родители здоровы и живут рядом
       grandma: () => !!(familyFull(s) && s.parents && s.parents.state === 'well' && s.parents.near),
       // родители живы (для подарков и пометки переезда)
@@ -1298,6 +1323,38 @@
     applyShock(s);
     fxJump(s, K, reg.id, entered);
     worldStart(s);
+    capitalControls(s, entered);
+  }
+
+  // Начало года в стране с брокером (после мирового рынка): сначала разморозка временной части, если срок вышел (даже в изоляции),
+  // затем при входе в режим заморозки страны — жребий. Броски — worldRand(s, 4…6), всегда все три: результат не зависит
+  // ни от уровня, ни от позиции, основной RNG и поток курса не трогаются. Итог жребия — в s.macro.freeze (для новостей).
+  function capitalControls(s, entered) {
+    const A = s.abroad;
+    s.macro.freeze = null;
+    if (!A) return;
+    const F = countryOf(s).broker.freeze, st = s.stats, PI = s.priceIndex, inv = levelOf(s) >= 3;
+    if (A.temp > 0 && s.year >= A.until) {
+      st.unfrozen += usdValue(s, A.temp) / PI;
+      if (inv) log(s, D.BROKER_TEXT.unfreezeLog(A.temp), 'good');
+      A.usd += A.temp; A.temp = 0; A.until = 0;
+    } else if (!(A.temp > 0)) A.until = 0;
+    if (!F || !entered || !(countryOf(s).broker.closed || []).includes(s.regime.id)) return;
+    st.isolations++;
+    const hit = worldRand(s, 4) < F.chance, forever = worldRand(s, 5) < F.forever;
+    const n = F.years[0] + Math.floor(worldRand(s, 6) * (F.years[1] - F.years[0] + 1));
+    if (!hit) { s.macro.freeze = { kind: 'none', usd: 0, years: null }; return; }
+    const usd = A.usd, v = usdValue(s, usd) / PI;
+    if (forever) { A.lost += usd; st.frozenLost += v; }
+    else {
+      A.temp += usd; st.frozenTemp += v;
+      // срок временной части — наибольший из оставшегося и нового (пустую часть продлевать незачем)
+      if (A.temp > 0) A.until = Math.max(A.until, s.year + n);
+    }
+    A.usd = 0;
+    if (usd > 0) st.freezes++;
+    s.macro.freeze = { kind: forever ? 'lost' : 'temp', usd, years: forever ? null : (A.temp > 0 ? A.until - s.year : n) };
+    if (inv && usd > 0) log(s, D.BROKER_TEXT.freezeLog(s.macro.freeze), 'bad');
   }
 
   // Начало года в стране с валютой: прыжок курса при входе в режим с прыжком (не в первом году партии).
@@ -1713,16 +1770,20 @@
     // зарубежный индекс (уровень «Инвестор», только в стране с брокером): сумма в рублях, комиссия перевода и спред внутри сделки
     buyAbroad(s, a) {
       if (!s.abroad) return fail(D.BROKER_TEXT.noCountry);
+      // переводы закрыты (изоляция, валютный контроль) — отказ с причиной, наличные не меняются
+      if (!brokerOpen(s)) return fail(D.BROKER_TEXT.closed[brokerWhy(s)]);
       a = Math.min(round(a), s.cash);
       if (!(a > 0)) return fail('Нет свободных наличных');
       s.cash -= a;
       const r = abroadBuy(s, a);
       return ok(D.BROKER_TEXT.bought(a, r.usd, r.fee, r.spread));
     },
-    // вывод на сумму, которую нужно получить; не больше стоимости позиции; паникой не считается
+    // вывод на сумму, которую нужно получить; не больше свободной стоимости (замороженное не продаётся); паникой не считается
     sellAbroad(s, a) {
       if (!s.abroad) return fail(D.BROKER_TEXT.noCountry);
-      a = Math.min(round(a), abroadValue(s));
+      if (!(abroadValue(s) > 0)) return fail(D.BROKER_TEXT.empty);
+      if (!(abroadFree(s) > 0)) return fail(D.BROKER_TEXT.allFrozen);
+      a = Math.min(round(a), abroadFree(s));
       if (!(a > 0)) return fail(D.BROKER_TEXT.empty);
       const mk = declMark(s);
       const u = abroadSell(s, a); s.cash += a;
@@ -2143,12 +2204,13 @@
     const bonus = W.rebound > 0 && !W.crisis ? X.rebound : 0;
     const real = Math.max(X.floor, (W.crisis ? 0 : X.real) + X.sd * worldRandn(s, 2) + bonus);
     const nom = (1 + worldInfOf(s)) * (1 + real) - 1;
+    // дивиденды — только со свободной части; замороженная растёт на nom вместе со своими дивидендами, без декларации
     const d = X.div * A.usd * s.fx.rate;
     if (d > 0) {
       s.cost.abroad += d;
       if (s.tax) s.tax.div += d;
     }
-    A.usd *= 1 + nom;
+    scaleAbroad(A, 1 + nom);
     W.last = nom;
     if (bonus) W.rebound--;
     st.worldX *= 1 + real;
@@ -2164,7 +2226,7 @@
     if (s.year < 2 || s.year - W.lastCrisis < X.gap || !(worldRand(s, 0) < X.crisis)) return;
     const J = X.shock[0] + worldRand(s, 1) * (X.shock[1] - X.shock[0]);
     const v0 = abroadValue(s);
-    s.abroad.usd *= 1 - J;
+    scaleAbroad(s.abroad, 1 - J);
     s.gains.year += abroadValue(s) - v0;
     W.crisis = true; W.rebound = X.reboundYears; W.lastCrisis = s.year;
     const st = s.stats;
@@ -2307,12 +2369,14 @@
     const living = C.baseLiving * ls.mult * (s.partner ? C.partnerLivingMult : 1) * PI;
     const housing = s.home ? s.home.value * C.homeMaintenance : C.rent * ls.housing * s.rentMult * PI;
     const need = living + housing + (s.car ? C.carUpkeep * PI : 0);
+    // замороженное навсегда у брокера в итоге партии — 0 (capital-controls); временно замороженное — по рынку
+    const lostV = abroadLost(s);
     // финансовые позиции без квартиры: облигации — по текущей стоимости, валюта — по курсу продажи
-    const liquid = s.cash + s.fund + s.deposit + lotsValue(s.terms) + lotsValue(s.bonds) + fxValue(s) + s.stocks + abroadValue(s) - totalDebt(s);
+    const liquid = s.cash + s.fund + s.deposit + lotsValue(s.terms) + lotsValue(s.bonds) + fxValue(s) + s.stocks + abroadValue(s) - lostV - totalDebt(s);
     const pens = pension(s);
     const passive = C.safeWithdrawal * Math.max(0, liquid);
     const coverage = (pens + passive) / need;
-    const nw = netWorth(s);
+    const nw = netWorth(s) - lostV;
     const years = gameYears(s);
     const avgHappy = s.stats.happinessSum / years;
 
@@ -2385,6 +2449,9 @@
         realAbroad: st.realAbroad, realStock: st.realStock, worldX: st.worldX, crises: st.worldCrises, years: gameYears(s),
         value: abroadValue(s), lesson: st.abroadBought > 0 };
       if (abroad.lesson) lessons.push(D.BROKER_TEXT.lesson(abroad));
+      // урок о заморозке — сразу после урока о брокере, если у игрока что-то замораживалось
+      abroad.frozen = { frozen: st.frozenTemp + st.frozenLost, unfrozen: st.unfrozen, lost: lostV / PI, isolations: st.isolations, freezes: st.freezes };
+      if (st.freezes > 0) lessons.push(D.BROKER_TEXT.freezeLesson(abroad.frozen));
     }
     // урок об облигациях и срочных вкладах — если они открывались (после урока о валюте, перед уплаченными процентами)
     const st0 = s.stats;
@@ -2414,7 +2481,7 @@
       `Среднее счастье ${Math.round(avgHappy)} — немало стресса. Долги и отсутствие подушки сильно бьют по спокойствию.`);
 
     return {
-      grade, coverage, pension: pens, passive, need, netWorth: nw, netWorthReal: nwReal,
+      grade, coverage, pension: pens, passive, need, netWorth: nw, netWorthReal: nwReal, frozenLost: lostV,
       twin: s.twin, twinReal, avgHappy, priceIndex: PI, lessons,
       startCardFreeAge: s.stats.startCardFreeAge != null ? s.stats.startCardFreeAge : null,
       ...(kidSums ? { kids, kidSpent: kidSums.spent, kidSpentEarly: kidSums.early, kidEarlyIndex: kidSums.earlyIndex, kidLostIncome: kidSums.lost } : {}),
@@ -2629,7 +2696,13 @@
       bonds: () => lotRow(s.bonds, (b) => b.coupon, m.bondYields, FT.notes.bonds),
       fx: () => ({ value: fxValue(s), cost: s.cost.fx, note: T.notes.fx(s.fx.units, s.fx.rate) }),
       stocks: () => ({ value: s.stocks, cost: s.cost.stocks, note: T.notes.stocks }),
-      abroad: () => ({ value: abroadValue(s), cost: s.cost.abroad, note: T.notes.abroad(s.abroad.usd, brokerFee(s)) }),
+      // зарубежный индекс: все доллары и комиссия, при заморозке — пометка; locks — причины неактивных кнопок (null — активна)
+      abroad: () => {
+        const A = s.abroad, BT = D.BROKER_TEXT;
+        const fr = A.temp + A.lost >= 1 ? BT.frozenNote(A.temp, A.lost, A.until - s.year) : '';
+        return { value: abroadValue(s), cost: s.cost.abroad, note: T.notes.abroad(abroadUsd(A), brokerFee(s)) + (fr ? ' · ' + fr : ''),
+          locks: { buyAbroad: brokerOpen(s) ? null : BT.closed[brokerWhy(s)], sellAbroad: abroadValue(s) > 0 && !(abroadFree(s) > 0) ? BT.allFrozen : null } };
+      },
       home: () => ({ value: s.home.value, cost: s.home.bought, note: T.notes.home }),
     };
     const rows = {};
@@ -2638,8 +2711,9 @@
       if (I.level > lvl || (I.when === 'home' && !s.home) || (I.when === 'fx' && !s.fx) || (I.when === 'abroad' && !s.abroad) || !pos[id]) return;
       const p = pos[id]();
       const gain = p.cost == null ? null : p.value - p.cost;
-      (rows[I.group] = rows[I.group] || []).push({ id, name: I.name, icon: I.icon, term: I.term, note: p.note,
-        value: p.value, cost: p.cost, gain, actions: acts(I.actions) });
+      const row = { id, name: I.name, icon: I.icon, term: I.term, note: p.note, value: p.value, cost: p.cost, gain, actions: acts(I.actions) };
+      if (p.locks) row.locks = p.locks;
+      (rows[I.group] = rows[I.group] || []).push(row);
     });
     // долги: кредитка (только при долге) и кредиты; стоимость со знаком минус
     const debtRows = [];
@@ -2665,6 +2739,8 @@
     return {
       total, debt, net: total - debt, real: (total - debt) / s.priceIndex, cash: s.cash,
       cashIdle: s.cash, working: total - s.cash, shares,
+      // замороженное у брокера (по рынку) — приставка «из них заморожено» к строке «Работает»; без брокера 0
+      frozen: abroadValue(s) - abroadFree(s),
       gainYear: s.gains.year, gainAll, groups,
       repeat: { can: !live && !s.over && !s.plan.repeated && moves.length > 0, used: s.plan.repeated, moves },
       yield: portfolioYield(s),
@@ -2926,7 +3002,13 @@
     if (rv) rows.push(line(rv.label, 'bonds', rv.text, true));
     if (rv && rv.tax) rows.push(line(rv.tax.label, 'tax', rv.tax.text, true));
     // брокер — с «Инвестора» в стране с брокером: комиссия перевода и мировой рынок прошлого года в $
-    if (s.abroad && levelOf(s) >= 3) rows.push(line(D.BROKER_TEXT.economyH, 'broker', D.BROKER_TEXT.economy(brokerFee(s), s.world.last), true));
+    if (s.abroad && levelOf(s) >= 3) {
+      rows.push(line(D.BROKER_TEXT.economyH, 'broker', D.BROKER_TEXT.economy(brokerFee(s), s.world.last), true));
+      // переводы к брокеру (capital-controls): открыты / закрыты и что заморожено; термин — причина закрытия,
+      // при открытых переводах и заморозке — «Заморозка активов», иначе брокер
+      const A = s.abroad, open = brokerOpen(s), why = brokerWhy(s);
+      rows.push(line(D.BROKER_TEXT.transfersH, !open ? why : A.temp + A.lost >= 1 ? 'freeze' : 'broker', D.BROKER_TEXT.transfers(open, why, A.temp, A.until - s.year, A.lost), true));
+    }
     const PI = s.priceIndex;
     const last = p ? { inflation: p.inflation, stocks: stockTotalOf(p), house: p.houseGrowth,
       prices: PI, pricesText: '×' + (PI >= 100 ? Math.round(PI).toLocaleString('ru-RU') : PI.toFixed(2).replace('.', ',')) } : null;
@@ -2938,6 +3020,14 @@
   }
   // «До подушки»: подушка — полгода расходов и платежей; есть — вклад и фонд ликвидности вместе; gap — сколько добавить из наличных;
   // where — куда класть (фонд — с «Вкладчика» или если он уже есть)
+  // Строка о брокере для события «Экономика меняется» (с «Инвестора», страна с брокером, год входа в режим): изоляция — итог
+  // жребия заморозки, режим валютного контроля — «вносить нельзя, выводить можно». Иначе null. Чтение, RNG не трогается.
+  function brokerNews(s) {
+    const m = s.macro || {};
+    if (!s.abroad || levelOf(s) < 3 || !m.regimeChanged || brokerOpen(s)) return null;
+    if (m.freeze) return D.BROKER_TEXT.newsIsolation(m.freeze, s.abroad.temp);
+    return brokerWhy(s) === 'control' ? D.BROKER_TEXT.newsControl : D.BROKER_TEXT.newsIsolation({ kind: 'none', usd: 0 }, 0);
+  }
   function cushion(s) {
     const b = budget(s), target = round((b.expenses + b.loans) / 2), have = s.deposit + s.fund;
     const where = s.fund > 0 || levelOf(s) >= 2 ? 'На вклад и в фонд' : 'На вклад';
@@ -2945,7 +3035,7 @@
   }
 
   const Engine = {
-    newGame, portfolio, fxView, fxValue, dealView, ratesView, economyView, cushion, liquidity,
+    newGame, portfolio, fxView, fxValue, dealView, ratesView, economyView, cushion, liquidity, brokerNews,
     // экран-пульт (чтение): плитки и окна крупных решений, уровни жизни с ценой, ожидаемая инфляция года
     decisions, decisionView, lifestyles, expectedInflation: (s) => expectedMacro(s).inf,
     // фиксированный доход (проверки в Node): доходность остатка срока, цена выпуска, ставки года;
@@ -2966,6 +3056,8 @@
     // зарубежный брокер (проверки в Node): стоимость позиции, поток мирового рынка; worldStart / worldYear — начало и шаг 5 года
     // для мирового рынка (меняют состояние, интерфейс их не вызывает)
     abroadValue, worldRandn, worldStart, worldYear,
+    // ограничения на деньги за рубежом (capital-controls): свободная часть, замороженное навсегда, переводы открыты, жребий года
+    abroadFree, abroadLost, brokerOpen, capitalControls, worldRand,
     // налоги и социалка (чтение, проверки в Node): налог продажи с прибылью gain и годом покупки y, госпенсия за зарплату
     saleTax, pensionOf, dmsCost,
     CONFIG: C,

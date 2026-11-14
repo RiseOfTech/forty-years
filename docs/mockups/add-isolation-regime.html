@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Макет: изоляция и заморозка на «Инвесторе» — Сорок лет</title>
+<!-- Макет change add-isolation-regime (по образцу add-foreign-broker.html). Карточка «Капитал и портфель» — на настоящих стилях
+     игры (css/style.css), чтобы ширина левой колонки (290 px) была честной. Основной экран не растёт: заморозка — приставкой
+     к строке «Работает». Остальное — в окнах «Портфель», «Экономика» и «Экономика меняется».
+     Полная фраза «· из них заморожено 3,2 млн ₽» в 290 px не помещается, сокращение «· замор. 3,2 млн» тоже режет число
+     (проверено скриншотами) — в строке значок и сумма «❄ 3,2 млн», полная фраза в подсказке, «?» — термин «Заморозка активов».
+     Партия: Сырьевая, «Инвестор», «Выпускник», 41 год, 3-й год «Изоляции». Кнопка «линия экрана» — граница 1280×640. -->
+<link rel="stylesheet" href="../../css/style.css">
+<style>
+  body { min-height: 640px; position: relative; }
+  .mock-grid { display: grid; grid-template-columns: 290px minmax(0, 1fr) 290px; gap: 16px; padding: 16px 24px; max-width: 1280px; margin: 0 auto; }
+  .mock-note { font-size: 13px; color: var(--muted); }
+  .mock-note h1 { font-size: 17px; color: var(--ink); margin: 0 0 6px; }
+  .mock-note .btn { margin: 4px 4px 0 0; }
+  .variant { margin-top: 10px; }
+  .pf-row.new, .mrow.new { background: #fbf6e8; }
+  .mrows .mrow { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; font-size: 14px; }
+  .mrows .mrow + .mrow { border-top: 1px solid var(--line); }
+  .mrows .wrap { text-align: right; max-width: 62%; }
+  .mini[disabled] { opacity: .45; cursor: not-allowed; }
+  .toast-m { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 9px 14px; border-radius: 10px; font-size: 13px; display: none; z-index: 40; max-width: 90vw; }
+  .toast-m.on { display: block; }
+  .fold { position: absolute; left: 0; right: 0; top: 640px; border-top: 2px dashed var(--red); pointer-events: none; display: none; z-index: 50; }
+  .fold span { position: absolute; right: 8px; top: -18px; font-size: 11px; color: var(--red); background: var(--bg); padding: 0 4px; }
+  body.show-fold .fold { display: block; }
+  .mock-bar { position: fixed; right: 10px; bottom: 10px; display: flex; gap: 6px; z-index: 60; }
+</style>
+</head>
+<body>
+<div class="mock-grid">
+  <div>
+    <!-- карточка как в renderCapital: приставка — в той же строке «Работает», без новой строки -->
+    <div class="card cap">
+      <h2>Капитал и портфель <button class="q">?</button></h2>
+      <div class="big">14,1 млн ₽</div>
+      <div class="sub">в ценах старта: <b>2,9 млн ₽</b> <button class="q">?</button></div>
+      <div class="sub cap-gains">за год <b class="pos">+1,1 млн ₽</b> · всего <b class="pos">+5,3 млн ₽</b> <button class="q">?</button></div>
+      <div class="cap-bar"><i class="cap-hand" style="width:4%"></i><i class="cap-protect" style="width:26%"></i><i class="cap-growth" style="width:70%"></i></div>
+      <div class="cap-legend">
+        <span class="cap-work-l"><i class="dot cap-work"></i>Работает<small class="cap-frozen" title="Из них заморожено 3,2 млн ₽: деньги у зарубежного брокера видны, но недоступны — их нельзя продать или потратить">❄ 3,2 млн</small><button class="q" title="Заморозка активов">?</button></span><b>13,6 млн ₽</b>
+        <span><i class="dot cap-hand"></i>Лежит без дела</span><b>520 тыс ₽</b>
+        <span><i class="dot cap-debt"></i>Долги</span><b>0 ₽</b>
+      </div>
+      <div class="cap-yield ok">Портфель приносит ~13,9% в год при инфляции ~11,4%</div>
+      <div class="cap-actions"><button class="btn btn-primary" data-open="pf">Портфель →</button><button class="btn">↻ Повторить</button></div>
+    </div>
+    <div class="card variant">
+      <div class="mock-note">Та же строка без заморозки (высота карточки та же):</div>
+      <div class="cap-legend">
+        <span class="cap-work-l"><i class="dot cap-work"></i>Работает</span><b>13,6 млн ₽</b>
+      </div>
+      <div class="mock-note" style="margin-top:6px">Крупные суммы — текст сокращается многоточием, полный — в подсказке:</div>
+      <div class="cap-legend">
+        <span class="cap-work-l"><i class="dot cap-work"></i>Работает<small class="cap-frozen">❄ 126,4 млн</small><button class="q">?</button></span><b>1 254,0 млн ₽</b>
+      </div>
+    </div>
+  </div>
+  <div class="mock-note">
+    <h1>Изоляция в Сырьевой на «Инвесторе»</h1>
+    Основной экран не растёт: новое — приставка в карточке слева и окна.
+    <div><button class="btn" data-open="pf">Портфель</button><button class="btn" data-open="eco">Экономика: Подробнее →</button><button class="btn" data-open="news">Экономика меняется</button></div>
+  </div>
+  <div></div>
+</div>
+
+<div class="modal hidden" id="pf"><div class="modal-card wide">
+  <h2>Портфель</h2>
+  <div class="sub">Наличных: 520 тыс ₽ · сумма из поля идёт в выбранную кнопку</div>
+  <div class="pf-group"><div class="pf-group-h">Рост</div>
+    <div class="pf-rows">
+      <div class="pf-row"><span class="pf-name">📈 Индекс акций <button class="q">?</button><small>индекс</small></span><b class="pf-val">2,1 млн ₽</b><span class="pf-gain neg">−0,4 млн</span><span class="pf-acts"><button class="mini">купить</button><button class="mini">продать</button></span></div>
+      <div class="pf-row new"><span class="pf-name">🌍 Зарубежный индекс <button class="q">?</button><small>19 400 $ · комиссия 2% · заморожено 12 100 $ ещё на 4 года</small></span><b class="pf-val">5,1 млн ₽</b><span class="pf-gain pos">+2,6 млн</span>
+        <span class="pf-acts"><button class="mini" disabled title="Переводы к брокеру закрыты: изоляция" data-toast="Переводы к брокеру закрыты: изоляция">купить</button><button class="mini" data-toast="От брокера: 380 $ → 100 тыс ₽ Налог по декларации ≈ 7 тыс ₽ спишется в конце года.">продать</button></span></div>
+    </div>
+  </div>
+  <p class="mock-note">«купить» неактивна, подсказка — причина. Если заморожено всё, так же неактивна «продать»: «Всё у брокера заморожено».</p>
+  <button class="btn btn-primary" data-close>Готово</button>
+</div></div>
+
+<div class="modal hidden" id="eco"><div class="modal-card">
+  <h2>Экономика</h2>
+  <div class="mrows">
+    <div class="mrow"><span>Ключевая ставка <button class="q">?</button></span><b>16,4%</b></div>
+    <div class="mrow"><span>Вклады</span><b>14,9%</b></div>
+    <div class="mrow"><span>Доллар <button class="q">?</button></span><b>1 $ = 268 ₽ · +9% за год</b></div>
+    <div class="mrow"><span>Зарубежный брокер <button class="q">?</button></span><span class="wrap">комиссия 2% · мировой рынок +8% в $ за прошлый год</span></div>
+    <div class="mrow new"><span>Переводы к брокеру <button class="q" title="Изоляция">?</button></span><span class="wrap">закрыты (изоляция) · заморожено 12 100 $ ещё на 4 года</span></div>
+  </div>
+  <p class="mock-note">В Хронической в валютный кризис: «закрыты (валютный контроль)», «?» — «Валютный контроль». Без ограничений: «открыты», «?» — «Зарубежный брокер».</p>
+  <button class="btn btn-primary" data-close>Закрыть</button>
+</div></div>
+
+<div class="modal hidden" id="news"><div class="modal-card">
+  <h2>🌦️ Экономика меняется</h2>
+  <p>Период «Валютный кризис» закончился. Экономика вошла в новый режим: <b>Изоляция</b>. Страна отрезана от мировых рынков: переводы за рубеж закрыты, иностранные компании ушли. … Сколько он продлится, не знает никто. <b>Брокер:</b> Переводы к зарубежному брокеру закрыты на всё время изоляции, выводить можно только незамороженное. 12 100 $ у брокера заморожены на 4 года.</p>
+  <button class="btn btn-primary" data-close>Понятно</button>
+</div></div>
+
+<div class="toast-m" id="toast"></div>
+<div class="fold"><span>конец экрана 1280×640 (полезная высота 1280×720)</span></div>
+<div class="mock-bar"><button class="btn" id="fold">линия экрана</button></div>
+<script>
+  const $ = (s) => document.querySelector(s);
+  const close = () => document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if (t.dataset.open) { close(); $('#' + t.dataset.open).classList.remove('hidden'); }
+    if (t.hasAttribute('data-close') || t.classList.contains('modal')) close();
+    if (t.dataset.toast && !t.disabled) { const x = $('#toast'); x.textContent = t.dataset.toast; x.classList.add('on'); setTimeout(() => x.classList.remove('on'), 2600); }
+    if (t.id === 'fold') document.body.classList.toggle('show-fold');
+  });
+  if (location.hash.slice(1) && $('#' + location.hash.slice(1).replace('-fold', ''))) $('#' + location.hash.slice(1).replace('-fold', '')).classList.remove('hidden');
+  if (location.hash.includes('fold')) document.body.classList.add('show-fold');
+</script>
+</body>
+</html>

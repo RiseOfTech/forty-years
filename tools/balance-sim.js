@@ -133,6 +133,7 @@ const MIN_START_COVERAGE = 0.5;   // критерий 6: сценарий про
 const MAX_TWO_DIVORCES = 0.05;    // критерий 8: нет спирали «развод → стресс → развод»
 const LOSS_BAND = [0.02, 0.10];   // критерий 9: доля партий базовых ботов с утратой партнёра
 const CARE_BAND = [0.30, 0.85];   // критерий 10: доля партий базовых ботов, где родителям нужен был уход
+const ISO_BAND = [0.25, 0.45];    // критерий 15: доля партий Сырьевой с изоляцией (базовые боты)
 
 // Проверка данных стран с режимами. Возвращает список ошибок «страна, строка: что не так».
 function validateCountries() {
@@ -173,6 +174,22 @@ function validateCountries() {
     if (K.broker) {
       if (!K.fx) errs.push(`${cid}, broker (брокер): блок брокера у страны без валюты`);
       if (!(Number.isFinite(K.broker.fee) && K.broker.fee >= 0 && K.broker.fee <= 0.1)) errs.push(`${cid}, broker.fee (брокер): ${K.broker.fee} вне 0–0,1`);
+      // закрытые переводы — режимы страны; причина — изоляция или валютный контроль; заморозка — только при закрытом режиме
+      const B = K.broker, own = new Set(K.regimes || []);
+      if (B.closed != null) {
+        if (!Array.isArray(B.closed) || !B.closed.length) errs.push(`${cid}, broker.closed (брокер): ${JSON.stringify(B.closed)} — нужен непустой список режимов`);
+        else B.closed.forEach((rid) => { if (!own.has(rid)) errs.push(`${cid}, broker.closed (брокер): режим «${rid}» не входит в набор режимов страны`); });
+        if (!['isolation', 'control'].includes(B.why)) errs.push(`${cid}, broker.why (брокер): ${B.why} — нужно isolation или control`);
+      }
+      if (B.freeze != null) {
+        const Z = B.freeze, in01 = (x) => Number.isFinite(x) && x >= 0 && x <= 1;
+        if (!(Array.isArray(B.closed) && B.closed.length)) errs.push(`${cid}, broker.freeze (брокер): заморозка без закрытых режимов`);
+        if (!in01(Z.chance)) errs.push(`${cid}, broker.freeze.chance (брокер): ${Z.chance} вне 0–1`);
+        if (!in01(Z.forever)) errs.push(`${cid}, broker.freeze.forever (брокер): ${Z.forever} вне 0–1`);
+        const y = Z.years;
+        if (!Array.isArray(y) || y.length !== 2 || !y.every((n) => Number.isInteger(n) && n > 0) || y[0] > y[1])
+          errs.push(`${cid}, broker.freeze.years (брокер): ${JSON.stringify(y)} — нужны два целых числа лет > 0 по возрастанию`);
+      }
     }
     // налог, социалка и брокер: у «Обычной» блоков нет (экономика v1)
     if (K.classic) {
@@ -279,11 +296,17 @@ function integrity(s) {
   if (hasBroker) {
     const A = s.abroad, W = s.world;
     if (!A || !W) return 'нет брокера или мирового рынка в стране с брокером';
-    if (!Number.isFinite(A.usd) || A.usd < 0) return 'abroad.usd=' + A.usd;
+    // целостность заморозки: три части конечные и ≥ 0; срок разморозки — только при временной части и не раньше следующего года;
+    // в стране без заморозки замороженного нет; ниже «Инвестора» у брокера пусто во всех частях
+    for (const k of ['usd', 'temp', 'lost']) if (!Number.isFinite(A[k]) || A[k] < 0) return `abroad.${k}=${A[k]}`;
+    if (!Number.isFinite(A.until)) return 'abroad.until=' + A.until;
+    // после последнего хода (s.over) нового года нет — разморозка «в начале года» не наступает, срок может совпасть с годом
+    if (A.temp > 0 ? !(A.until > s.year || (s.over && A.until === s.year)) : A.until !== 0) return `abroad.until=${A.until} при temp=${A.temp}, год ${s.year}`;
+    if (!D.COUNTRIES[s.country].broker.freeze && (A.temp !== 0 || A.lost !== 0)) return `заморожено в стране без заморозки: temp=${A.temp}, lost=${A.lost}`;
     const c = s.cost.abroad;
     if (!Number.isFinite(c) || c < 0) return 'cost.abroad=' + c;
     if (E.abroadValue(s) < 1 && c !== 0) return `cost.abroad=${c} при стоимости ${E.abroadValue(s)}`;
-    if (!((D.DIFFICULTIES.find((d) => d.id === s.difficulty) || {}).level >= 3) && A.usd !== 0) return `abroad.usd=${A.usd} на уровне ${s.difficulty}`;
+    if (!((D.DIFFICULTIES.find((d) => d.id === s.difficulty) || {}).level >= 3) && (A.usd !== 0 || A.temp !== 0 || A.lost !== 0)) return `брокер не пуст на уровне ${s.difficulty}: ${JSON.stringify(A)}`;
     if ((W.last !== null && !Number.isFinite(W.last)) || !Number.isFinite(W.rebound) || W.rebound < 0 || !Number.isFinite(W.lastCrisis) || typeof W.crisis !== 'boolean')
       return 'мировой рынок: ' + JSON.stringify(W);
   } else if (s.cost.abroad !== 0) return 'cost.abroad=' + s.cost.abroad + ' в стране без брокера';
@@ -635,19 +658,26 @@ const TAX_BOTS = {
   },
 };
 // Боты брокера: «Инвестор», семья и карьера как у базовых, только в странах с брокером. Как investor, но рост — у брокера.
+// Переводы закрыты (изоляция, валютный контроль) — то, что шло бы к брокеру, идёт на валютный счёт; накопленное не продаётся.
+// Неудачная покупка состояние не меняет и в нагрузку планирования не входит.
+function buyAbroadOrFx(s, x) {
+  if (!(x > 0)) return;
+  const r = E.act(s, 'buyAbroad', x);
+  if (!r.ok && !E.brokerOpen(s)) E.act(s, 'buyFx', x);
+}
 const BROKER_BOTS = {
   foreignAll: {
-    desc: 'как investor, но всё сверх подушки — в зарубежный индекс, местного индекса не держит',
+    desc: 'как investor, но всё сверх подушки — в зарубежный индекс (переводы закрыты — в валюту), местного индекса не держит',
     difficulty: 'investor',
-    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); topUpCushion(s); if (s.cash > 0) E.act(s, 'buyAbroad', s.cash); },
+    year: (s) => { E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); topUpCushion(s); buyAbroadOrFx(s, s.cash); },
   },
   foreignHalf: {
-    desc: 'подушка на вкладе, остальное пополам в местный и зарубежный индекс',
+    desc: 'подушка на вкладе, остальное пополам в местный и зарубежный индекс (переводы закрыты — в валюту)',
     difficulty: 'investor',
     year: (s) => {
       E.act(s, 'lifestyle', 1); E.act(s, 'payCard', s.cash); topUpCushion(s);
       if (s.cash > 0) E.act(s, 'buyStocks', Math.round(s.cash / 2));
-      if (s.cash > 0) E.act(s, 'buyAbroad', s.cash);
+      buyAbroadOrFx(s, s.cash);
     },
   },
 };
@@ -807,10 +837,11 @@ function regimeStats(games) {
 
 // Прогон одного сценария в одной стране. Статистика режимов — только по «Выпускнику».
 function runCountry(country, start, runs, seed) {
-  const rows = {}; const all = []; const fxGames = []; const fixedGames = []; const brokerGames = [];
+  const rows = {}; const all = []; const fxGames = []; const fixedGames = []; const brokerGames = []; const byBot = {};
   for (const name of botsFor(country)) {
     const games = [];
     for (let i = 0; i < runs; i++) games.push(playGame(name, country, start, seed + i));
+    byBot[name] = games;
     const f = games.map((g) => g.final);
     const grades = {};
     f.forEach((x) => (grades[x.grade.title] = (grades[x.grade.title] || 0) + 1));
@@ -895,6 +926,31 @@ function runCountry(country, start, runs, seed) {
       fees: med(A.map((x) => x.fees)), decl: med(A.map((x) => x.decl)),
     };
   })() : null;
+  // ограничения на деньги за рубежом по «Выпускнику» (вне критериев, кроме 15): в стране с заморозкой — доля партий базовых ботов
+  // с изоляцией и лет в ней за партию, у ботов брокера — доли партий с заморозкой и навсегда, медианы замороженного и потерянного
+  // (в ценах старта, по партиям с заморозкой), медианы капитала ботов в партиях с изоляцией и без неё; в стране с закрытыми
+  // переводами без заморозки — доля лет с закрытыми переводами (базовые боты)
+  const B0 = D.COUNTRIES[country].broker;
+  const closedSet = new Set((B0 && B0.closed) || []);
+  const isoOf = (g) => g.ctx.regimes.includes('isolation');
+  const isoStats = start === 'graduate' && B0 && B0.freeze ? (() => {
+    const share = all.filter(isoOf).length / all.length;
+    const years = all.reduce((a, g) => a + g.ctx.regimes.filter((r) => r === 'isolation').length, 0) / all.length;
+    const brk = Object.fromEntries(Object.keys(BROKER_BOTS).map((b) => {
+      const F = byBot[b].map((g) => g.final.abroad.frozen);
+      const hit = F.filter((x) => x.freezes > 0);
+      return [b, { froze: hit.length / F.length, lost: F.filter((x) => x.lost >= 1).length / F.length,
+        frozen: hit.length ? med(hit.map((x) => x.frozen)) : 0, lostM: hit.length ? med(hit.map((x) => x.lost)) : 0 }];
+    }));
+    const split = Object.fromEntries(['investor', 'foreignAll', 'foreignHalf', 'fxAll'].map((b) => {
+      const gs = byBot[b], iso = gs.filter(isoOf), no = gs.filter((g) => !isoOf(g));
+      return [b, { iso: iso.length ? med(iso.map((g) => g.final.netWorthReal)) : null, no: no.length ? med(no.map((g) => g.final.netWorthReal)) : null, n: iso.length }];
+    }));
+    return { share, years, brk, split };
+  })() : null;
+  const closedStats = start === 'graduate' && closedSet.size && !(B0 && B0.freeze) ? {
+    share: all.reduce((a, g) => a + g.ctx.regimes.filter((r) => closedSet.has(r)).length, 0) / all.reduce((a, g) => a + g.ctx.regimes.length, 0),
+  } : null;
   // лучший бот и критерии 1–13 — только по базовым ботам; лучший по всем ботам страны — для критерия 14
   const best = Object.keys(BASE_BOTS).sort((a, b) => rows[b].cov - rows[a].cov)[0];
   const bestAll = Object.keys(rows).sort((a, b) => rows[b].cov - rows[a].cov)[0];
@@ -904,7 +960,7 @@ function runCountry(country, start, runs, seed) {
   const L = (k) => all.reduce((a, g) => a + g.ctx.load[k], 0) / years;
   const load = { news: L('news'), dec: L('dec'), toast: L('toast'), big: L('big'), dec3: L('dec3'), now2: L('now2'), plan: L('plan'), planRep: L('planRep'), plan3: L('plan3') };
   const family = familyFull(country);
-  return { rows, best, bestAll, runs, events, load, fxLoad, fxStats, fixedLoad, fixedStats, brokerLoad, worldStats, taxStats, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
+  return { rows, best, bestAll, runs, events, load, fxLoad, fxStats, fixedLoad, fixedStats, brokerLoad, worldStats, taxStats, isoStats, closedStats, family, marriage: family ? marriageStats(all) : null, health: family ? healthStats(all) : null,
     parents: family ? parentStats(all) : null,
     regimes: D.COUNTRIES[country].classic || start !== 'graduate' ? null : regimeStats(all) };
 }
@@ -1042,6 +1098,15 @@ function printCountry(id, start, r) {
       console.log(`социалка (базовые боты): пособий за партию в среднем ${fmtM(T.benefit)}, доля госпенсии в покрытии (медиана) ${p(T.share)}; ` +
         `капитал investor ${fmtM(r.rows.investor.nw)} против churn ${fmtM(r.rows.churn.nw)}`);
     }
+    if (r.isoStats) {
+      const X = r.isoStats, m = (v) => (v == null ? '—' : fmtM(v).replace(' млн', ''));
+      console.log(`изоляция (базовые боты): партий с изоляцией ${p(X.share)}, лет в изоляции за партию ${n(X.years)}; заморозки у ботов брокера ` +
+        '(партий с заморозкой / с потерей навсегда / медианы заморожено и потеряно, млн в ценах старта): ' +
+        Object.entries(X.brk).map(([b, v]) => `${b} ${p(v.froze)} / ${p(v.lost)} / ${m(v.frozen)} и ${m(v.lostM)}`).join(', '));
+      console.log('капитал в партиях с изоляцией и без (медианы, млн; партий с изоляцией): ' +
+        Object.entries(X.split).map(([b, v]) => `${b} ${m(v.iso)} / ${m(v.no)} (${v.n})`).join(', '));
+    }
+    if (r.closedStats) console.log(`валютный контроль: лет с закрытыми переводами к брокеру (базовые боты) ${p(r.closedStats.share)}`);
   }
   // «Должник»: медиана возраста, в котором бот сам закрыл стартовый долг (только по закрывшим), и доля партий без закрытия
   if (start === 'debtor') {
@@ -1138,6 +1203,15 @@ function criteria(all) {
     fw('chronic') > inv('chronic') && fw('stable') < inv('stable') && new Set(bestsAll).size > 1,
     regimeIds.map((c) => `${c}${c === 'commodity' ? ' (справка)' : ''}: foreignAll ${fmtM(fw(c))} / investor ${fmtM(inv(c))} (foreignHalf ${fmtM(fh(c))})`).join(', ') +
     '; лучший по всем ботам: ' + regimeIds.map((c, i) => `${c}: ${bestsAll[i]}`).join(', '));
+  // 15: изоляция в 25–45% партий Сырьевой (базовые боты); в партиях Сырьевой с изоляцией медиана foreignHalf не ниже foreignAll
+  // (деньги в одной чужой стране — тоже риск одной страны: диверсификация по юрисдикциям окупается там, где этот риск случился).
+  // По всем партиям, foreignHalf против investor и P10 — для справки (решение автора 2026-11-14, BALANCE.md)
+  const iso = res.commodity.isoStats, S15 = iso.split, brIds = COUNTRY_IDS.filter((c) => hasBroker(c));
+  add(`15. изоляция в ${ISO_BAND[0] * 100}–${ISO_BAND[1] * 100}% партий Сырьевой, в партиях с изоляцией foreignHalf ≥ foreignAll`,
+    iso.share >= ISO_BAND[0] && iso.share <= ISO_BAND[1] && S15.foreignHalf.iso >= S15.foreignAll.iso,
+    `изоляция в ${(iso.share * 100).toFixed(1)}% партий; с изоляцией (${S15.foreignAll.n}): foreignHalf ${fmtM(S15.foreignHalf.iso)} / foreignAll ${fmtM(S15.foreignAll.iso)}; ` +
+    `справка — все партии commodity: foreignHalf ${fmtM(fh('commodity'))} / foreignAll ${fmtM(fw('commodity'))}, P10 ${fmtM(res.commodity.rows.foreignHalf.p10)} / ${fmtM(res.commodity.rows.foreignAll.p10)}; ` +
+    'foreignHalf / investor: ' + brIds.map((c) => `${c} ${fmtM(fh(c))} / ${fmtM(inv(c))}`).join(', '));
   return out;
 }
 
