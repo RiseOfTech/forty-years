@@ -3,10 +3,10 @@
   'use strict';
   const E = window.Engine, D = window.GameData;
   const { money, pct } = D.fmt;
-  const SAVE_KEY = 'forty-years-save-v17';
+  const SAVE_KEY = 'forty-years-save-v18';
   // Состояние интерфейса рядом с сохранением: открытое окно события или крупного уведомления, уведомления года (для журнала).
   // Окно «Портфель» с подшагом сделки, окна решений, «Экономики», советов и журнала сюда не пишутся: после перезагрузки их нет.
-  const UI_KEY = 'forty-years-ui-v17';
+  const UI_KEY = 'forty-years-ui-v18';
   const PT = D.PORTFOLIO_TEXT, FT = D.FIXED_TEXT, BT = D.BROKER_TEXT, DT = D.DECISION_TEXT, ET = D.ECONOMY_TEXT, ST = D.SCREEN_TEXT;
   const T = D.TIMELINE_TEXT, MONTHS = D.MONTHS;
 
@@ -39,7 +39,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-      return s && s.version === 17 ? s : null;
+      return s && s.version === 18 ? s : null;
     } catch (e) { return null; }
   }
   // Состояние ленты к сохранённой партии (та же партия — по сиду)
@@ -342,7 +342,7 @@
           </div>
         </div>
       </div>`;
-    const body = pf.step === 'list' ? portfolioList(p) : dealStep();
+    const body = pf.step === 'list' ? portfolioList(p) : pf.step === 'shares' ? sharesStep() : dealStep();
     openModal(field + body, true, 'portfolio');
     const inp = modalCard.querySelector('#pf-amount');
     if (typing && inp) { inp.focus({ preventScroll: true }); inp.setSelectionRange(inp.value.length, inp.value.length); }
@@ -408,9 +408,31 @@
       <div class="pf-rows deal-lots">${lots}</div>
       <button class="btn btn-big" data-modal="pfBack">${esc(PT.back)}</button>`;
   }
+  // Подшаг «Акции компаний» (Engine.sharesView): компании по порядку отраслей — название, отрасль, рост за год, дивиденды,
+  // сигнал, позиция и прибыль, «купить» / «продать» на сумму из поля; пустое место — без кнопок. Чисел и формул здесь нет.
+  function sharesStep() {
+    const v = E.sharesView(S);
+    if (!v) { pf.step = 'list'; return portfolioList(E.portfolio(S)); }
+    const btn = (a) => `<button class="mini" data-modal="shareAct" data-a="${a.act}" data-id="${a.id}" title="${esc(a.hint)}">${esc(a.label)}</button>`;
+    const rows = v.rows.map((r) => r.gone ? `<div class="pf-row share-row pf-empty"><span class="pf-name">${esc(r.text)}</span></div>` : `
+        <div class="pf-row share-row">
+          <span class="pf-name share-name"><b>«${esc(r.name)}»</b> <small>${esc(r.sectorText)}</small>
+            <span class="share-line">${esc(r.retText)} · ${esc(r.divText)}${r.signal ? `<span class="share-sig">${esc(r.signal.label)} ${q('signals')}</span>` : ''}</span></span>
+          <span class="pf-val">${r.position ? money(r.position.value) : '—'}</span>
+          <span class="pf-gain">${r.position ? gainText(r.position.gain) : ''}</span>
+          ${r.actions.length ? `<span class="pf-acts">${r.actions.map(btn).join('')}</span>` : ''}
+        </div>`).join('');
+    return `
+      <button class="btn pf-back" data-modal="pfBack">${esc(PT.back)}</button>
+      <h3 class="deal-h">${v.icon} ${esc(v.title)} ${q('shares')} <small>${esc(v.retH)} · ${esc(v.divH)} ${q('dividends')}</small></h3>
+      <p class="sub">${esc(v.intro)}</p>
+      ${v.liveText ? `<div class="sub">${esc(v.liveText)}</div>` : ''}
+      <div class="pf-rows share-rows">${rows}</div>
+      <button class="btn btn-big" data-modal="pfBack">${esc(PT.back)}</button>`;
+  }
   // Поле суммы изменилось: в подшаге — живой итог сделки без перерисовки окна (фокус и курсор остаются)
   function updateDealPreview() {
-    if (!pf || pf.step === 'list') return;
+    if (!pf || pf.step === 'list' || pf.step === 'shares') return;
     const v = E.dealView(S, pf.step, dealOpts());
     const a = modalCard.querySelector('#deal-amount'), pr = modalCard.querySelector('#deal-preview'), okb = modalCard.querySelector('#deal-ok');
     if (!v || !a || !pr || !okb) return;
@@ -886,6 +908,8 @@
           ${b.loans ? r('Платежи по кредитам', '−' + money(b.loans), 'exp') : ''}
           ${rep.depInt ? r('Проценты по вкладу', '+' + money(rep.depInt), 'inc') : ''}
           ${rep.stockGain ? r(`Акции за год (${signed2(rep.stockTotal)})`, signed(rep.stockGain), rep.stockGain >= 0 ? 'inc' : 'exp') : ''}
+          ${rep.sharesGain ? r(esc(D.FIRM_TEXT.report), signed(rep.sharesGain), rep.sharesGain >= 0 ? 'inc' : 'exp') : ''}
+          ${rep.sharesDiv ? r(esc(D.FIRM_TEXT.reportDiv), '+' + money(rep.sharesDiv), 'inc') : ''}
           ${rep.homeGain ? r('Квартира подорожала', signed(rep.homeGain), rep.homeGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.fxGain ? r('Валютный счёт по новому курсу', signed(rep.fxGain), rep.fxGain >= 0 ? 'inc' : 'exp') : ''}
           ${rep.abroadGain ? r(esc(D.BROKER_TEXT.report), signed(rep.abroadGain), rep.abroadGain >= 0 ? 'inc' : 'exp') : ''}
@@ -980,7 +1004,7 @@
       if (pf.step === 'list') {
         if (!num(ui.amount)) return toast({ ok: false, msg: PT.noAmount });
         pfAct('deposit', num(ui.amount));
-      } else {
+      } else if (pf.step !== 'shares') {
         const v = E.dealView(S, pf.step, dealOpts());
         if (v && v.can) pfAct(v.act, ...v.args);
       }
@@ -1053,6 +1077,7 @@
   function portfolioButton(a, id) {
     const amount = num(ui.amount);
     if (a === 'termDeal' || a === 'bondDeal') { pf.step = a === 'termDeal' ? 'terms' : 'bonds'; pf.term = null; pf.renew = true; return showPortfolio(); }
+    if (a === 'shareDeal') { pf.step = 'shares'; return showPortfolio(); }
     if (a === 'repeatPlan') return pfAct('repeatPlan');
     if (AMOUNT_ACTS.includes(a) || a === 'prepay') {
       if (!amount) return toast({ ok: false, msg: PT.noAmount });
@@ -1102,6 +1127,13 @@
         break;
       }
       case 'dealLot': if (pf) pfAct(b.dataset.a, +b.dataset.id); break;
+      // подшаг «Акции компаний»: купить / продать компанию на сумму из поля
+      case 'shareAct': if (pf) {
+        const amount = num(ui.amount);
+        if (!amount) { toast({ ok: false, msg: PT.noAmount }); break; }
+        pfAct(b.dataset.a, amount, +b.dataset.id);
+        break;
+      }
       // окно крупного решения
       case 'decMin': if (dec) {
         const inp = modalCard.querySelector('#dec-amount'), v = decView();
